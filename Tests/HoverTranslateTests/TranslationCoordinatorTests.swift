@@ -15,7 +15,7 @@ final class TranslationCoordinatorTests: XCTestCase {
         let defaults = try makeDefaults()
         defaults.set(false, forKey: "isEnabled")
         let coordinator = TranslationCoordinator(
-            defaults: defaults, selectedText: { nil }, wordAt: { _ in nil }, mouseLocation: { .zero }
+            defaults: defaults, selectedText: { nil }, wordAt: { _, _ in nil }, mouseLocation: { .zero }
         )
         defer { coordinator.deactivate() }
         coordinator.activate()
@@ -25,6 +25,105 @@ final class TranslationCoordinatorTests: XCTestCase {
         coordinator.isEnabled = false
         XCTAssertFalse(coordinator.isActive)
         XCTAssertEqual(defaults.bool(forKey: "isEnabled"), false)
+    }
+
+    func testStoredPollingIntervalIsUsedOnActivation() async throws {
+        let defaults = try makeDefaults()
+        defaults.set(1.0, forKey: "pollInterval")
+        var selections = 0
+        let coordinator = TranslationCoordinator(
+            defaults: defaults, selectedText: { selections += 1; return nil },
+            wordAt: { _, _ in nil }, mouseLocation: { .zero }
+        )
+        coordinator.activate()
+        defer { coordinator.deactivate() }
+        await waitUntil { selections >= 1 }
+        try await Task.sleep(for: .milliseconds(480))
+        XCTAssertEqual(selections, 1)
+        coordinator.capturePreferences.interval = 0.1
+        try await Task.sleep(for: .milliseconds(420))
+        XCTAssertGreaterThanOrEqual(selections, 3)
+        coordinator.capturePreferences.interval = 1
+        await Task.yield()
+        let before = selections
+        try await Task.sleep(for: .milliseconds(320))
+        XCTAssertEqual(selections, before)
+        coordinator.deactivate()
+        coordinator.capturePreferences.interval = 0.1
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(selections, before)
+        XCTAssertEqual(defaults.double(forKey: "pollInterval"), 0.1, accuracy: 0.001)
+    }
+
+    func testCaptureChangesApplyToTheSamePointAndPersistAcrossLaunches() async throws {
+        let defaults = try makeDefaults()
+        defaults.set(600, forKey: "captureWidth")
+        defaults.set(180, forKey: "captureHeight")
+        defaults.set(1.0, forKey: "pollInterval")
+        var sizes: [CGSize] = []
+        let coordinator = TranslationCoordinator(
+            defaults: defaults, selectedText: { nil },
+            wordAt: { _, size in sizes.append(size); return nil }, mouseLocation: { .zero }
+        )
+        coordinator.activate()
+        defer { coordinator.deactivate() }
+        await waitUntil { sizes.count == 1 }
+        coordinator.capturePreferences.width = 800
+        coordinator.capturePreferences.height = 60
+        coordinator.requestCapture()
+        await waitUntil { sizes.count == 2 }
+        XCTAssertEqual(sizes, [CGSize(width: 600, height: 180), CGSize(width: 800, height: 60)])
+        XCTAssertEqual(CapturePreferences(defaults: defaults), coordinator.capturePreferences)
+        coordinator.deactivate()
+        coordinator.capturePreferences.width = 250
+        coordinator.requestCapture()
+        await Task.yield()
+        XCTAssertEqual(sizes.count, 2)
+        XCTAssertEqual(CapturePreferences(defaults: defaults).width, 250)
+    }
+
+    func testChangingSizeDuringRecognitionDiscardsThePreviousImage() async throws {
+        var pending: CheckedContinuation<Void, Never>?
+        var requests: [String] = []
+        let service = TranslationService { request in
+            requests.append(request.url!.query!)
+            return self.reply(request, "done")
+        }
+        let coordinator = TranslationCoordinator(
+            defaults: try makeDefaults(), service: service, selectedText: { nil },
+            wordAt: { _, size in
+                if size.width == 400 { await withCheckedContinuation { pending = $0 } }
+                return .init(text: size.width == 400 ? "old" : "new",
+                             bounds: CGRect(x: 0, y: 0, width: 80, height: 30))
+            }, mouseLocation: { CGPoint(x: 10, y: 10) }
+        )
+        coordinator.activate()
+        defer { coordinator.deactivate() }
+        await waitUntil { pending != nil }
+        let first = try XCTUnwrap(pending)
+        coordinator.capturePreferences.width = 500
+        coordinator.requestCapture()
+        await waitUntil { requests.count == 1 }
+        first.resume()
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertTrue(requests.first?.contains("q=new") == true)
+    }
+
+    func testInvalidStoredValuesCannotEnlargeCapturesOrScheduleABusyLoop() throws {
+        let defaults = try makeDefaults()
+        defaults.set(45_000, forKey: "captureWidth")
+        defaults.set(-50, forKey: "captureHeight")
+        defaults.set(false, forKey: "pollInterval")
+        var options = CapturePreferences(defaults: defaults)
+        XCTAssertEqual(options.size, CGSize(width: 400, height: 120))
+        XCTAssertEqual(options.interval, 0.2)
+        options.width = .infinity
+        options.height = .nan
+        options.interval = 0
+        XCTAssertEqual(options.size, CGSize(width: 400, height: 120))
+        XCTAssertEqual(options.interval, 0.2)
+        XCTAssertEqual(defaults.integer(forKey: "captureWidth"), 45_000)
     }
 
     private func waitUntil(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
@@ -55,9 +154,9 @@ final class TranslationCoordinatorTests: XCTestCase {
         }
         let coordinator = TranslationCoordinator(
             defaults: try makeDefaults(), service: service, selectedText: { selection },
-            wordAt: { _ in ocrCount += 1; return nil }, mouseLocation: { .zero }
+            wordAt: { _, _ in ocrCount += 1; return nil }, mouseLocation: { .zero }
         )
-        coordinator.pollInterval = 60
+        coordinator.capturePreferences.interval = 1.0
         coordinator.onShowOverlay = { _, result in presented.append(result) }
         coordinator.onHideOverlay = { hides += 1 }
         coordinator.activate()
@@ -98,9 +197,9 @@ final class TranslationCoordinatorTests: XCTestCase {
         let coordinator = TranslationCoordinator(
             defaults: defaults, service: service,
             selectedText: { selectionReads += 1; return "same" },
-            wordAt: { _ in XCTFail("Unexpected OCR"); return nil }, mouseLocation: { .zero }
+            wordAt: { _, _ in XCTFail("Unexpected OCR"); return nil }, mouseLocation: { .zero }
         )
-        coordinator.pollInterval = 60
+        coordinator.capturePreferences.interval = 1.0
         coordinator.onShowOverlay = { _, result in presented.append(result) }
         coordinator.onHideOverlay = { hides += 1 }
         coordinator.activate()
@@ -130,13 +229,13 @@ final class TranslationCoordinatorTests: XCTestCase {
         }
         let coordinator = TranslationCoordinator(
             defaults: try makeDefaults(), service: service, selectedText: { selection },
-            wordAt: { _ in
+            wordAt: { _, _ in
                 await withCheckedContinuation { pending = $0 }
                 ocrReturned = true
                 return .init(text: "old", bounds: CGRect(x: 0, y: 0, width: 50, height: 20))
             }, mouseLocation: { CGPoint(x: 10, y: 10) }
         )
-        coordinator.pollInterval = 60
+        coordinator.capturePreferences.interval = 1.0
         coordinator.onShowOverlay = { _, result in output.append(result.originalText) }
         coordinator.activate()
         defer { coordinator.deactivate() }
@@ -164,12 +263,12 @@ final class TranslationCoordinatorTests: XCTestCase {
         }
         let coordinator = TranslationCoordinator(
             defaults: try makeDefaults(), service: service, selectedText: { reads += 1; return nil },
-            wordAt: { _ in
+            wordAt: { _, _ in
                 ocrCount += 1
                 return .init(text: "word", bounds: CGRect(x: 0, y: 0, width: 100, height: 20))
             }, mouseLocation: { point }
         )
-        coordinator.pollInterval = 60
+        coordinator.capturePreferences.interval = 1.0
         coordinator.onShowOverlay = { _, result in if !result.isLoading { results += 1 } }
         coordinator.onHideOverlay = { hides += 1 }
         coordinator.activate()

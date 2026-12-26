@@ -32,6 +32,20 @@ final class TranslationCoordinator: ObservableObject {
         }
     }
     @Published private(set) var isActive = false
+    @Published var capturePreferences: CapturePreferences {
+        didSet {
+            guard capturePreferences != oldValue else { return }
+            capturePreferences.save(changesFrom: oldValue, to: defaults)
+            guard isActive else { return }
+            if oldValue.interval != capturePreferences.interval { schedulePolling() }
+            if oldValue.size != capturePreferences.size {
+                captureTask?.cancel()
+                captureTask = nil
+                lastCaptureLocation = nil
+                if reading?.wordBounds != nil { clearReading() }
+            }
+        }
+    }
     @Published var targetLanguageCode: String {
         didSet {
             guard targetLanguageCode != oldValue else { return }
@@ -50,7 +64,7 @@ final class TranslationCoordinator: ObservableObject {
     private let hotkeyManager = HotkeyManager()
     private let translationService: TranslationService
     private let selectedText: () async -> String?
-    private let wordAt: (CGPoint) async throws -> HoverWord?
+    private let wordAt: (CGPoint, CGSize) async throws -> HoverWord?
     private let mouseLocation: () -> CGPoint
     private var speechSynth: AVSpeechSynthesizer?
     private var isOptionHeld = false
@@ -62,7 +76,6 @@ final class TranslationCoordinator: ObservableObject {
     private var reading: Reading?
     private var lastCaptureLocation: CGPoint?
 
-    var pollInterval: TimeInterval = 0.2
     private let minMouseMovement: CGFloat = 15
     private let wordLeaveMargin: CGFloat = 8
 
@@ -70,16 +83,17 @@ final class TranslationCoordinator: ObservableObject {
         defaults: UserDefaults = .standard,
         service: TranslationService? = nil,
         selectedText: (() async -> String?)? = nil,
-        wordAt: ((CGPoint) async throws -> HoverWord?)? = nil,
+        wordAt: ((CGPoint, CGSize) async throws -> HoverWord?)? = nil,
         mouseLocation: (() -> CGPoint)? = nil
     ) {
         self.defaults = defaults
+        capturePreferences = CapturePreferences(defaults: defaults)
         translationService = service ?? TranslationService()
         self.selectedText = selectedText ?? { [selectionDetector] in
             await selectionDetector.getSelectedText()
         }
-        self.wordAt = wordAt ?? { [screenCapture, recognizer = TextRecognizer()] point in
-            guard let capture = try await screenCapture.capture(around: point) else { return nil }
+        self.wordAt = wordAt ?? { [screenCapture, recognizer = TextRecognizer()] point, size in
+            guard let capture = try await screenCapture.capture(around: point, size: size) else { return nil }
             let words = try await recognizer.recognizeWords(in: capture.image)
             guard let closest = capture.region.closestWord(in: words) else { return nil }
             return HoverWord(text: closest.word, bounds: capture.region.globalRect(closest.boundingBox))
@@ -123,7 +137,12 @@ final class TranslationCoordinator: ObservableObject {
         guard isEnabled, !isActive else { return }
         isActive = true
         requestCapture()
-        pollTimer = Timer.scheduledTimer(withTimeInterval: pollInterval, repeats: true) { [weak self] _ in
+        schedulePolling()
+    }
+
+    private func schedulePolling() {
+        pollTimer?.invalidate()
+        pollTimer = Timer.scheduledTimer(withTimeInterval: capturePreferences.interval, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.requestCapture() }
         }
     }
@@ -182,7 +201,7 @@ final class TranslationCoordinator: ObservableObject {
            hypot(point.x - last.x, point.y - last.y) < minMouseMovement { return }
         lastCaptureLocation = point
 
-        guard let word = try? await wordAt(point), isActive, !Task.isCancelled,
+        guard let word = try? await wordAt(point, capturePreferences.size), isActive, !Task.isCancelled,
               word.text.count >= 2, isNear(point, word.bounds),
               isNear(mouseLocation(), word.bounds) else { return }
         translate(Reading(text: word.text, at: point, wordBounds: word.bounds))

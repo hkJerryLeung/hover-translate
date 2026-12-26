@@ -10,7 +10,7 @@ struct SupportedLanguage: Identifiable {
 }
 
 enum LanguageList {
-    /// List of languages supported by Apple Translation
+    /// Target languages offered by the translation settings.
     static let supported: [SupportedLanguage] = [
         SupportedLanguage(code: "zh-Hant", name: "繁體中文", flag: "🇹🇼"),
         SupportedLanguage(code: "zh-Hans", name: "簡體中文", flag: "🇨🇳"),

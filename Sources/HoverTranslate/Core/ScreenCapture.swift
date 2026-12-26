@@ -5,7 +5,6 @@ import CoreGraphics
 
 @MainActor
 final class ScreenCapture {
-    private let captureSize = CGSize(width: 400, height: 120)
     private var cachedContent: SCShareableContent?
     private var lastContentFetch: Date = .distantPast
     private let contentCacheDuration: TimeInterval = 10
@@ -30,7 +29,7 @@ final class ScreenCapture {
         return content
     }
 
-    func capture(around point: CGPoint) async throws -> (image: CGImage, region: CaptureRegion)? {
+    func capture(around point: CGPoint, size: CGSize) async throws -> (image: CGImage, region: CaptureRegion)? {
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }),
               let screenNumber = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
         else { return nil }
@@ -43,7 +42,7 @@ final class ScreenCapture {
             return nil
         }
         let displaySize = CGSize(width: display.width, height: display.height)
-        guard let region = CaptureRegion(around: point, size: captureSize, screen: screen.frame, display: displaySize),
+        guard let region = CaptureRegion(around: point, size: size, screen: screen.frame, display: displaySize),
               region.sourceRect.width > 10, region.sourceRect.height > 10 else { return nil }
 
         let filter = SCContentFilter(display: display, excludingWindows: [])

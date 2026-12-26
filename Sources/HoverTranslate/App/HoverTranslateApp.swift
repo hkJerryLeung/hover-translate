@@ -30,7 +30,7 @@ struct MenuBarView: View {
         Button(action: { coordinator.toggle() }) {
             HStack {
                 Image(systemName: coordinator.isActive ? "checkmark.circle.fill" : "circle")
-                Text(coordinator.isActive ? "翻譯中" : "已關閉")
+                Text(coordinator.isActive ? "暫停翻譯" : (coordinator.isEnabled ? "繼續翻譯" : "啟用翻譯"))
             }
         }
         .keyboardShortcut("t", modifiers: [.command, .option])

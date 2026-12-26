@@ -9,7 +9,7 @@ HoverTranslate is a lightweight, native macOS menu bar application that provides
 - **Text-to-Speech (TTS)**: Hold down the `Option (⌥)` key to hear the pronunciation of the recognized or selected text.
 - **Global Hotkey Command**: Quickly toggle the translation feature on or off using `Command + Option + T` (`⌘⌥T`).
 - **Native & Lightweight**: Built purely with SwiftUI and native macOS APIs, making it fast and energy-efficient.
-- **Menu Bar Integration**: Unobstrusive menu bar app `text.bubble.fill` icon that stays out of your way until you need it.
+- **Menu Bar Integration**: Open Settings or pause and resume translation from the speech bubble in the menu bar.
 
 ## 📋 Requirements
 
@@ -41,11 +41,13 @@ To work its magic, HoverTranslate requires certain system permissions on its fir
 ## 📖 Usage
 
 1. Open the app. You will see a `chat bubble` icon in your macOS menu bar.
-2. Ensure the translation engine is active (It will say "翻譯中" in the menu bar menu, or you can toggle it).
+2. When translation is running, the first menu item reads **暫停翻譯**. Choose **繼續翻譯** to resume after a pause, or **啟用翻譯** after disabling it in Settings.
 3. **Translating Single Words**: Simply leave your mouse cursor resting over a text element on your screen. A translation tooltip will pop up.
 4. **Translating Sentences**: Highlight any text, and the translation tooltip will appear automatically.
 5. **Speech/Pronunciation**: Hold `Option (⌥)` while hovering over or selecting text to hear it spoken aloud.
-6. **Toggle On/Off**: Use the global shortcut `Command + Option + T` (`⌘⌥T`) to quickly disable the translator when you are gaming or doing focused work.
+6. **Pause and resume**: Press `Command + Option + T` (`⌘⌥T`) to pause or resume. A pause lasts until you resume or quit the app. To stay disabled on future launches, turn off **啟用** under **設定 → 一般**. Using the shortcut when disabled turns that switch back on.
+
+Under **設定 → 進階**, adjust the OCR area in screen points (default 400 × 120) and the check interval (default 0.2 seconds). Changes apply to the running translator and persist across launches. Shorter intervals check selections more often. An unchanged pointer does not trigger continuous OCR.
 
 ## Translation and privacy
 
@@ -54,6 +56,14 @@ The app uses Accessibility to read a selection and Vision to recognize a word ne
 ## Testing
 
 Run `swift test -Xswiftc -warnings-as-errors` from a Mac with full Xcode. The tests exercise the request format, language changes, cancellation, multi-display coordinates and repeated words. Vision runs on generated text. The tests use fake translation responses and do not need screen capture or Accessibility permissions.
+
+To try the SwiftUI controls with isolated preferences and export synthetic previews, run the following in a graphical macOS session. Each run needs a new, private directory. The test sends events only to its own test window.
+
+```bash
+export HT_TEST_RENDER_DIR="$(mktemp -d)"
+swift test -Xswiftc -warnings-as-errors --filter HostedViewTests
+printf '%s\n' "$HT_TEST_RENDER_DIR"
+```
 
 ## 🛠️ Architecture / Technologies
 

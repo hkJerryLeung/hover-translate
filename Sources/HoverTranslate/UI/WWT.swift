@@ -10,6 +10,8 @@ extension Color {
     static let wwtSurfaceLighter = Color.black
     /// Brand red — active states, dots, glows — #990011
     static let wwtAccent = Color(red: 0x99/255, green: 0x00/255, blue: 0x11/255)
+    /// A lighter red for small indicators against dark cards.
+    static let wwtIndicator = Color(red: 1, green: 0.44, blue: 0.48)
     /// Context menu / overlay background — #1a1a1a
     static let wwtOverlay = Color(red: 0x1a/255, green: 0x1a/255, blue: 0x1a/255)
 }
@@ -20,16 +22,10 @@ extension Color {
     static let wwtTextPrimary = Color.white.opacity(0.95)
     /// Body text, file names — white/80
     static let wwtTextBody = Color.white.opacity(0.80)
-    /// Secondary info, inactive icons — white/50
-    static let wwtTextSecondary = Color.white.opacity(0.50)
-    /// Section labels — white/40
-    static let wwtTextLabel = Color.white.opacity(0.40)
-    /// Timestamps, tertiary — white/30
-    static let wwtTextTertiary = Color.white.opacity(0.30)
-    /// Empty-state hints — white/25
-    static let wwtTextHint = Color.white.opacity(0.25)
-    /// Faintest labels — white/20
-    static let wwtTextFaint = Color.white.opacity(0.20)
+    // Keep small labels legible on both the surface and elevated cards.
+    static let wwtTextSecondary = Color.white.opacity(0.72)
+    static let wwtTextLabel = Color.white.opacity(0.66)
+    static let wwtTextTertiary = Color.white.opacity(0.60)
 }
 
 // MARK: - WWT Animation Constants
@@ -79,11 +75,11 @@ struct WwtCardModifier: ViewModifier {
     }
 }
 
-/// Section label — uppercase, small, white/40
+/// Section label
 struct WwtSectionLabelModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
-            .font(.system(size: 10, weight: .medium))
+            .font(.system(size: 11, weight: .medium))
             .textCase(.uppercase)
             .tracking(0.8)
             .foregroundColor(.wwtTextLabel)
@@ -100,38 +96,11 @@ extension View {
     }
 }
 
-// MARK: - WWT Toggle Style
-struct WwtToggleStyle: ToggleStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack {
-            configuration.label
-            Spacer()
-            ZStack {
-                Capsule()
-                    .fill(configuration.isOn ? Color.wwtAccent : Color.white.opacity(0.12))
-                    .frame(width: 38, height: 22)
-                    .animation(.easeInOut(duration: WWT.hoverDuration), value: configuration.isOn)
-                
-                Circle()
-                    .fill(.white)
-                    .frame(width: 16, height: 16)
-                    .shadow(color: .black.opacity(0.2), radius: 2, y: 1)
-                    .offset(x: configuration.isOn ? 8 : -8)
-                    .animation(.interpolatingSpring(stiffness: 300, damping: 20), value: configuration.isOn)
-            }
-            .onTapGesture {
-                configuration.isOn.toggle()
-            }
-        }
-    }
-}
-
 // MARK: - WWT Slider Style
 struct WwtSliderRow: View {
     let label: String
     @Binding var value: Double
-    let range: ClosedRange<Double>
-    let step: Double
+    let parameter: CapturePreferences.Parameter
     let suffix: String
     var decimals: Int = 0
     
@@ -149,7 +118,8 @@ struct WwtSliderRow: View {
                     .foregroundColor(.wwtTextSecondary)
             }
             
-            Slider(value: $value, in: range, step: step)
+            Slider(value: $value, in: parameter.range, step: parameter.step) { Text(label) }
+                .labelsHidden()
                 .tint(.wwtAccent)
         }
     }
