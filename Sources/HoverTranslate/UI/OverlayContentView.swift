@@ -1,107 +1,66 @@
 import SwiftUI
 
-/// View model for the overlay content
-class OverlayContentViewModel: ObservableObject {
-    @Published var originalText: String = ""
-    @Published var translatedText: String = ""
-    @Published var isLoading: Bool = false
-}
-
-/// The SwiftUI view displayed inside the overlay panel — WWT Design System
 struct OverlayContentView: View {
-    @ObservedObject var viewModel: OverlayContentViewModel
-    
+    let result: TranslationResult?
+    var scrolls = false
+    // A replacement can arrive while the previous paragraph is scrolled to the end.
+    private let scrollID = UUID()
+
     var body: some View {
-        HStack(spacing: 0) {
-            // Accent left-edge indicator
-            Rectangle()
-                .fill(Color.wwtAccent)
-                .frame(width: 2)
-                .clipShape(RoundedRectangle(cornerRadius: 1))
-            
-            // Content
-            VStack(alignment: .leading, spacing: 5) {
-                // Original text
-                if !viewModel.originalText.isEmpty {
-                    Text(viewModel.originalText)
-                        .font(.system(size: 11, weight: .regular))
-                        .foregroundColor(.wwtTextSecondary)
-                        .lineLimit(2)
-                        .truncationMode(.tail)
-                }
-                
-                // Translated text or loading
-                if viewModel.isLoading {
-                    HStack(spacing: 6) {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(.wwtAccent)
-                        Text("翻譯中...")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundColor(.wwtTextTertiary)
+        if let result {
+            Group {
+                if scrolls {
+                    ScrollView {
+                        content(for: result)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.trailing, 10)
                     }
-                } else if !viewModel.translatedText.isEmpty {
-                    Text(viewModel.translatedText)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundColor(.wwtTextPrimary)
-                        .lineLimit(3)
-                        .textSelection(.enabled)
+                    .id(scrollID)
+                    .scrollIndicatorsFlash(onAppear: true)
+                } else {
+                    content(for: result)
                 }
             }
-            .padding(.leading, 12)
-            .padding(.trailing, 14)
-            .padding(.vertical, 10)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            ZStack {
-                // Vibrancy / blur background
-                VisualEffectView(material: .hudWindow, blendingMode: .behindWindow)
-                
-                // Dark tint overlay to match WWT surface
-                Color.wwtOverlay.opacity(0.4)
-                
-                // Subtle border
-                RoundedRectangle(cornerRadius: WWT.cornerRadius)
-                    .stroke(Color.white.opacity(0.10), lineWidth: 0.5)
+            .padding(.horizontal, 15)
+            .padding(.vertical, 12)
+            .background(Color.wwtOverlay)
+            .overlay(alignment: .leading) {
+                Rectangle().fill(Color.wwtIndicator).frame(width: 3)
             }
-        )
-        .clipShape(RoundedRectangle(cornerRadius: WWT.cornerRadius))
-        .shadow(color: .black.opacity(0.4), radius: 12, x: 0, y: 4)
+            .clipShape(RoundedRectangle(cornerRadius: WWT.cornerRadius))
+            .overlay {
+                RoundedRectangle(cornerRadius: WWT.cornerRadius)
+                    .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
+            }
+            .environment(\.colorScheme, .dark)
+        }
     }
-}
 
-/// NSVisualEffectView wrapper for SwiftUI
-struct VisualEffectView: NSViewRepresentable {
-    let material: NSVisualEffectView.Material
-    let blendingMode: NSVisualEffectView.BlendingMode
-    
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let view = NSVisualEffectView()
-        view.material = material
-        view.blendingMode = blendingMode
-        view.state = .active
-        view.wantsLayer = true
-        view.layer?.cornerRadius = WWT.cornerRadius
-        return view
-    }
-    
-    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
-        nsView.material = material
-        nsView.blendingMode = blendingMode
-    }
-}
+    private func content(for result: TranslationResult) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            // Keep the source preview short so that the translation is visible immediately.
+            Text(verbatim: result.originalText)
+                .font(.system(size: 12))
+                .foregroundColor(.wwtTextSecondary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
 
-struct OverlayContentView_Previews: PreviewProvider {
-    static var previews: some View {
-        OverlayContentView(viewModel: {
-            let vm = OverlayContentViewModel()
-            vm.originalText = "Hello, World!"
-            vm.translatedText = "你好，世界！"
-            vm.isLoading = false
-            return vm
-        }())
-        .frame(width: 320)
-        .preferredColorScheme(.dark)
+            if result.isLoading {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("翻譯中⋯")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(.wwtTextBody)
+                }
+            } else {
+                Text(verbatim: result.translatedText)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundColor(.wwtTextPrimary)
+                    .lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+        }
+        .frame(minWidth: 140, alignment: .leading)
     }
 }

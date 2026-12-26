@@ -7,6 +7,7 @@ struct TranslationResult {
     let originalText: String
     let translatedText: String
     let isLoading: Bool
+    var isSelection = true
 }
 
 @MainActor
@@ -216,7 +217,7 @@ final class TranslationCoordinator: ObservableObject {
         translationTask?.cancel()
         reading = next
         onShowOverlay?(next.at, TranslationResult(
-            originalText: next.text, translatedText: "翻譯中...", isLoading: true
+            originalText: next.text, translatedText: "翻譯中...", isLoading: true, isSelection: next.wordBounds == nil
         ))
         translationTask = Task { [weak self, translationService] in
             guard !Task.isCancelled else { return }
@@ -230,7 +231,7 @@ final class TranslationCoordinator: ObservableObject {
             }
             guard let self, self.isActive, !Task.isCancelled else { return }
             self.onShowOverlay?(next.at, TranslationResult(
-                originalText: next.text, translatedText: output, isLoading: false
+                originalText: next.text, translatedText: output, isLoading: false, isSelection: next.wordBounds == nil
             ))
         }
     }

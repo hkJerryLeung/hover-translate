@@ -103,4 +103,73 @@ final class HostedViewTests: XCTestCase {
         try await click(28, 181, in: window)
         try await sample(view, "about", directory)
     }
+
+    private final class SamplePanel: OverlayPanel {
+        override func orderFrontRegardless() { orderBack(nil) }
+    }
+
+    func testOverlaySizing() async throws {
+        let directory = try renderDirectory()
+        let frame = try XCTUnwrap(NSScreen.screens.first?.visibleFrame)
+        let anchor = CGPoint(x: frame.midX, y: frame.midY)
+        let panel = SamplePanel()
+        panel.isReleasedWhenClosed = false
+        defer { panel.orderOut(nil); panel.close() }
+        let view = try XCTUnwrap(panel.contentView)
+        let samples = [
+            ("word", "Editing", "剪接"),
+            ("sentence", "The editor returned to the first scene and trimmed three frames from the cut.",
+             "剪接師回到第一場，把剪接點往前移了三格，讓下一個鏡頭提早開始。"),
+            ("paragraph", "The last train of the day slid into the station. A runner stepped aboard just in time.",
+             "尾班車緩緩駛進車站。有人趕在閘門關上前跳上了車。\n\n他扶著車門旁邊的欄杆，回頭看看月台上的朋友，揮手道別。"),
+            ("long", "Storyboard\nShot list", (1...60).map { "鏡頭 \($0)　主角推開剪接室的門，在電腦前坐下。" }.joined(separator: "\n"))
+        ]
+        var heights: [CGFloat] = []
+        for (name, source, output) in samples {
+            let result = TranslationResult(originalText: source, translatedText: output, isLoading: false)
+            panel.showNear(point: anchor, result: result)
+            try await Task.sleep(for: .milliseconds(180))
+            try await sample(view, name, directory)
+            heights.append(panel.frame.height)
+            XCTAssertTrue(frame.contains(panel.frame))
+            XCTAssertFalse(panel.frame.contains(anchor))
+        }
+        print("Panel heights", heights)
+        XCTAssertGreaterThan(heights[1], heights[0])
+        XCTAssertGreaterThan(heights[2], heights[1])
+        let scroll = try XCTUnwrap(descendants(view).compactMap { $0 as? NSScrollView }.first)
+        let document = try XCTUnwrap(scroll.documentView)
+        XCTAssertGreaterThan(document.bounds.height, panel.frame.height * 2)
+        let end = document.bounds.height - scroll.contentView.bounds.height
+        scroll.contentView.scroll(to: CGPoint(x: 0, y: end))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        try await sample(view, "scrolled", directory)
+        XCTAssertEqual(scroll.contentView.bounds.minY, end, accuracy: 1)
+        XCTAssertFalse(panel.ignoresMouseEvents)
+        let replacement = TranslationResult(originalText: "Alternate take",
+            translatedText: (1...35).map { "另一個版本，第 \($0) 行。" }.joined(separator: "\n"), isLoading: false)
+        panel.showNear(point: anchor, result: replacement)
+        try await sample(view, "replacement", directory)
+        let updated = try XCTUnwrap(descendants(view).compactMap { $0 as? NSScrollView }.first)
+        XCTAssertEqual(updated.contentView.bounds.minY, 0, accuracy: 1)
+        panel.hideOverlay()
+        XCTAssertFalse(panel.isVisible)
+        XCTAssertNil(panel.displayedResult)
+
+        let word = TranslationResult(originalText: "owl", translatedText: "貓頭鷹", isLoading: false, isSelection: false)
+        panel.showNear(point: anchor, result: word)
+        XCTAssertTrue(panel.ignoresMouseEvents)
+        panel.hideOverlay()
+        panel.showNear(point: anchor, result: word)
+        try await Task.sleep(for: .milliseconds(240))
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertEqual(panel.displayedResult?.translatedText, "貓頭鷹")
+        let waiting = TranslationResult(originalText: "next", translatedText: "", isLoading: true)
+        panel.showNear(point: anchor, result: waiting)
+        try await sample(view, "loading", directory)
+        XCTAssertTrue(panel.displayedResult?.isLoading == true)
+        panel.showNear(point: CGPoint(x: CGFloat.nan, y: -1), result: word)
+        XCTAssertFalse(panel.isVisible)
+        XCTAssertNil(panel.displayedResult)
+    }
 }

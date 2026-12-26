@@ -42,8 +42,8 @@ To work its magic, HoverTranslate requires certain system permissions on its fir
 
 1. Open the app. You will see a `chat bubble` icon in your macOS menu bar.
 2. When translation is running, the first menu item reads **暫停翻譯**. Choose **繼續翻譯** to resume after a pause, or **啟用翻譯** after disabling it in Settings.
-3. **Translating Single Words**: Simply leave your mouse cursor resting over a text element on your screen. A translation tooltip will pop up.
-4. **Translating Sentences**: Highlight any text, and the translation tooltip will appear automatically.
+3. **Translating Single Words**: Rest the pointer on a word. Its popup lets clicks pass through to the app underneath.
+4. **Translating Sentences**: Highlight a passage. The panel shows a short preview of the source and the full translation. Scroll inside the panel to read a long result. A new result starts at the top.
 5. **Speech/Pronunciation**: Hold `Option (⌥)` while hovering over or selecting text to hear it spoken aloud.
 6. **Pause and resume**: Press `Command + Option + T` (`⌘⌥T`) to pause or resume. A pause lasts until you resume or quit the app. To stay disabled on future launches, turn off **啟用** under **設定 → 一般**. Using the shortcut when disabled turns that switch back on.
 

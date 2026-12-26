@@ -1,97 +1,51 @@
 import AppKit
 import SwiftUI
 
-/// A floating, non-activating panel that displays translation results near the cursor
+/// A non-activating result panel. It never reads or changes the user's selection.
 class OverlayPanel: NSPanel {
-    private var shouldShowOverlay = false
-    private var contentHostingView: NSHostingView<OverlayContentView>?
-    private var contentViewModel = OverlayContentViewModel()
-    
-    init(coordinator: TranslationCoordinator) {
-        super.init(
-            contentRect: NSRect(x: 0, y: 0, width: 300, height: 80),
-            styleMask: [.nonactivatingPanel, .borderless],
-            backing: .buffered,
-            defer: true
-        )
-        
-        self.level = .floating
-        self.isOpaque = false
-        self.backgroundColor = .clear
-        self.hasShadow = true
-        self.isMovableByWindowBackground = false
-        self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-        self.hidesOnDeactivate = false
-        self.animationBehavior = .utilityWindow
-        
-        let contentView = OverlayContentView(viewModel: contentViewModel)
-        let hostingView = NSHostingView(rootView: contentView)
-        hostingView.frame = self.contentRect(forFrameRect: self.frame)
-        self.contentView = hostingView
-        self.contentHostingView = hostingView
+    private let host = NSHostingController(rootView: OverlayContentView(result: nil))
+    var displayedResult: TranslationResult? { host.rootView.result }
+
+    init() {
+        super.init(contentRect: .zero, styleMask: [.nonactivatingPanel, .borderless],
+                   backing: .buffered, defer: true)
+        level = .floating
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        isMovableByWindowBackground = false
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        hidesOnDeactivate = false
+        animationBehavior = .none
+        host.sizingOptions = []
+        contentView = host.view
     }
-    
-    /// Show the panel near cursor — positioned directly at top-right of mouse
+
     func showNear(point: CGPoint, result: TranslationResult) {
-        contentViewModel.originalText = result.originalText
-        contentViewModel.translatedText = result.translatedText
-        contentViewModel.isLoading = result.isLoading
-        
-        let panelWidth: CGFloat = 280
-        let panelHeight: CGFloat = 70
-        
-        // Position: directly to the top-right of cursor, very close
-        let offsetX: CGFloat = 12
-        let offsetY: CGFloat = 8
-        
-        var panelX = point.x + offsetX
-        var panelY = point.y + offsetY
-        
-        // Find the screen containing the mouse
-        var screenFrame = NSScreen.main?.visibleFrame ?? .zero
-        for screen in NSScreen.screens {
-            if screen.frame.contains(point) {
-                screenFrame = screen.visibleFrame
-                break
-            }
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }),
+              let placement = OverlayPlacement(near: point, visibleFrame: screen.visibleFrame) else {
+            hideOverlay()
+            return
         }
-        
-        // If goes off right edge, flip to left
-        if panelX + panelWidth > screenFrame.maxX {
-            panelX = point.x - panelWidth - offsetX
+
+        // Measure the actual SwiftUI text, including the user's font metrics.
+        // Do not retain a second view or a second copy of a previous selection.
+        host.rootView = OverlayContentView(result: result)
+        let size = host.sizeThatFits(in: CGSize(width: placement.maxWidth, height: .greatestFiniteMagnitude))
+        var next = placement.frame(fitting: size)
+        if size.height > next.height {
+            // Leave room for the scroll indicator without wrapping a line twice.
+            next = placement.frame(fitting: CGSize(width: placement.maxWidth, height: size.height))
+            host.rootView = OverlayContentView(result: result, scrolls: true)
         }
-        // If goes off top, flip below
-        if panelY + panelHeight > screenFrame.maxY {
-            panelY = point.y - panelHeight - offsetY
-        }
-        // Clamp to screen
-        panelX = max(screenFrame.minX, panelX)
-        panelY = max(screenFrame.minY, panelY)
-        
-        let panelFrame = NSRect(x: panelX, y: panelY, width: panelWidth, height: panelHeight)
-        self.setFrame(panelFrame, display: true)
-        
-        let needsFadeIn = !isVisible || !shouldShowOverlay
-        shouldShowOverlay = true
-        if needsFadeIn {
-            self.alphaValue = 0
-            self.orderFrontRegardless()
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = WWT.fadeInDuration
-                self.animator().alphaValue = 1.0
-            }
-        }
+        ignoresMouseEvents = !result.isSelection
+        setFrame(next, display: true)
+        if !isVisible { orderFrontRegardless() }
     }
-    
-    /// Hide the overlay
+
     func hideOverlay() {
-        guard isVisible, shouldShowOverlay else { return }
-        shouldShowOverlay = false
-        NSAnimationContext.runAnimationGroup({ context in
-            context.duration = WWT.leaveDuration
-            self.animator().alphaValue = 0
-        }, completionHandler: {
-            if !self.shouldShowOverlay { self.orderOut(nil) }
-        })
+        // A pending fade-out must never hide the next word or retain the old one.
+        orderOut(nil)
+        host.rootView = OverlayContentView(result: nil)
     }
 }

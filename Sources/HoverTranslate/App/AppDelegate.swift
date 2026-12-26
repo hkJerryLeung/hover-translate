@@ -9,7 +9,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Create overlay panel
-        overlayPanel = OverlayPanel(coordinator: translationCoordinator)
+        overlayPanel = OverlayPanel()
         
         translationCoordinator.onShowOverlay = { [weak self] point, result in
             self?.overlayPanel?.showNear(point: point, result: result)
