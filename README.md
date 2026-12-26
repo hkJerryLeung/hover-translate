@@ -47,7 +47,7 @@ HoverTranslate requests missing permissions the first time translation is enable
 5. **Speech/Pronunciation**: Hold `Option (⌥)` by itself to hear the current word or selected text. Releasing the key, starting a shortcut or pausing stops speech.
 6. **Pause and resume**: Press `Command + Option + T` (`⌘⌥T`) to pause or resume. A pause lasts until you resume or quit the app. To stay disabled on future launches, turn off **啟用** under **設定 → 一般**. Using the shortcut when disabled turns that switch back on.
 
-Under **設定 → 進階**, adjust the OCR area in screen points (default 400 × 120) and the check interval (default 0.2 seconds). Changes apply to the running translator and persist across launches. Shorter intervals check selections more often. An unchanged pointer does not trigger continuous OCR. After a scroll, click, display or app change, HoverTranslate checks the new content even if the pointer stayed in place.
+Under **設定 → 進階**, adjust the OCR area in screen points (default 400 × 120) and the check interval (default 0.2 seconds). Changes apply to the running translator and persist across launches. Shorter intervals check selections more often. Vision uses automatic language detection and the display’s native detail up to 2× without enlarging the capture area. An unchanged pointer does not trigger continuous OCR. After a scroll, click, display or app change, HoverTranslate checks the new content even if the pointer stayed in place.
 
 ## Translation and privacy
 

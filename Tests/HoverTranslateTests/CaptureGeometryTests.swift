@@ -51,4 +51,21 @@ final class CaptureGeometryTests: XCTestCase {
         XCTAssertEqual(region.closestWord(in: words)?.word, "under-cursor")
         XCTAssertNil(region.closestWord(in: []))
     }
+
+    func testRetinaAddsDetailWithoutChangingTheSampledAreaOrDoublingTwice() throws {
+        let point = CGPoint(x: -91, y: 1190)
+        let region = try XCTUnwrap(CaptureRegion(around: point, size: size, screen: screen, display: screen.size))
+        XCTAssertEqual(region.outputPixels(scale: 1), size)
+        XCTAssertEqual(region.outputPixels(scale: 1.5), CGSize(width: 600, height: 180))
+        XCTAssertEqual(region.outputPixels(scale: 2), CGSize(width: 800, height: 240))
+        XCTAssertEqual(region.outputPixels(scale: 4), CGSize(width: 800, height: 240))
+        XCTAssertEqual(region.outputPixels(scale: .nan), size)
+        XCTAssertEqual(region.outputPixels(scale: 0), size)
+        let scaled = try XCTUnwrap(CaptureRegion(around: point, size: size, screen: screen,
+                                                display: CGSize(width: 3840, height: 2160)))
+        XCTAssertEqual(scaled.outputPixels(scale: 2), CGSize(width: 800, height: 240))
+        XCTAssertEqual(region.cursor, scaled.cursor)
+        let box = CGRect(x: 0.3, y: 0.5, width: 0.17, height: 0.2)
+        XCTAssertEqual(region.globalRect(box), scaled.globalRect(box))
+    }
 }

@@ -55,8 +55,9 @@ final class ScreenCapture {
             try Task.checkCancellation()
             let config = SCStreamConfiguration()
             config.sourceRect = region.sourceRect
-            config.width = Int(region.sourceRect.width)
-            config.height = Int(region.sourceRect.height)
+            let pixels = region.outputPixels(scale: CGFloat(source.filter.pointPixelScale))
+            config.width = Int(pixels.width)
+            config.height = Int(pixels.height)
             config.showsCursor = false
             let image = try await SCScreenshotManager.captureImage(contentFilter: source.filter, configuration: config)
             try Task.checkCancellation()

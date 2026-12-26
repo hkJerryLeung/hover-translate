@@ -10,7 +10,9 @@ final class TextRecognizer {
         let boundingBox: CGRect
     }
 
-    private let recognitionLanguages = ["en", "zh-Hans", "zh-Hant", "ja", "ko", "fr", "de", "es", "it", "pt"]
+    private let recognitionLanguages = [
+        "en-US", "zh-Hant", "zh-Hans", "ja-JP", "ko-KR", "fr-FR", "de-DE", "es-ES", "it-IT", "pt-BR"
+    ]
 
     static func wordRanges(in text: String) -> [Range<String.Index>] {
         text.split(whereSeparator: \.isWhitespace).map { $0.startIndex..<$0.endIndex }
@@ -22,6 +24,9 @@ final class TextRecognizer {
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = true
         request.recognitionLanguages = recognitionLanguages
+        // A Latin-first model can miss an entire Chinese or Japanese control
+        // between two English ones even when both languages are in the list.
+        request.automaticallyDetectsLanguage = true
         let handler = VNImageRequestHandler(cgImage: image, options: [:])
         try handler.perform([request])
         try Task.checkCancellation()

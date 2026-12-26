@@ -29,6 +29,15 @@ struct CaptureRegion {
         )
     }
 
+    /// ScreenCaptureKit accepts a source in display points and output in pixels.
+    /// Preserve Retina detail with at most two pixels per AppKit point.
+    func outputPixels(scale: CGFloat) -> CGSize {
+        let native = scale.isFinite && scale >= 1 ? scale : 1
+        let factor = min(native, 2 * frame.width / sourceRect.width, 2 * frame.height / sourceRect.height)
+        return CGSize(width: max(1, (sourceRect.width * factor).rounded()),
+                      height: max(1, (sourceRect.height * factor).rounded()))
+    }
+
     func globalRect(_ box: CGRect) -> CGRect {
         CGRect(x: frame.minX + box.minX * frame.width,
                y: frame.minY + box.minY * frame.height,
