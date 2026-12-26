@@ -251,19 +251,17 @@ class TranslationCoordinator: ObservableObject {
         }
         lastCaptureLocation = mouseLocation
         
-        guard let image = await screenCapture.capture(around: mouseLocation) else {
-            isProcessing = false
-            return
-        }
-        
         do {
-            let words = try await textRecognizer.recognizeWords(in: image)
-            guard !words.isEmpty,
-                  let closest = textRecognizer.findWordClosestToCenter(words) else {
+            guard let capture = try await screenCapture.capture(around: mouseLocation) else {
                 isProcessing = false
                 return
             }
-            
+            let words = try await textRecognizer.recognizeWords(in: capture.image)
+            guard let closest = capture.region.closestWord(in: words) else {
+                isProcessing = false
+                return
+            }
+
             let recognizedText = closest.word.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !recognizedText.isEmpty, recognizedText.count >= 2 else {
                 isProcessing = false
@@ -279,15 +277,8 @@ class TranslationCoordinator: ObservableObject {
             
             lastRecognizedText = recognizedText
             
-            let captureSize = screenCapture.captureSize
-            let wordBox = closest.boundingBox
-            currentWordScreenRect = CGRect(
-                x: mouseLocation.x - captureSize.width/2 + wordBox.minX * captureSize.width,
-                y: mouseLocation.y - captureSize.height/2 + wordBox.minY * captureSize.height,
-                width: wordBox.width * captureSize.width,
-                height: wordBox.height * captureSize.height
-            )
-            
+            currentWordScreenRect = capture.region.globalRect(closest.boundingBox)
+
             print("🔍 \"\(recognizedText)\"")
             
             await MainActor.run {
