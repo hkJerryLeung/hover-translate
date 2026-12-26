@@ -51,9 +51,11 @@ final class HostedViewTests: XCTestCase {
         let coordinator = TranslationCoordinator(
             defaults: defaults,
             service: TranslationService { _ in XCTFail("Unexpected translation"); throw CancellationError() },
-            selectedText: { probes += 1; return nil },
-            wordAt: { _, size in captures.append(size); return nil },
-            mouseLocation: { .zero }
+            input: CaptureInput(
+                selection: { probes += 1; return .empty },
+                wordAt: { _, size in captures.append(size); return nil },
+                mouseLocation: { .zero }
+            )
         )
         coordinator.activate()
         defer { coordinator.deactivate() }

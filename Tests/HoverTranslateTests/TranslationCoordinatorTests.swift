@@ -14,15 +14,31 @@ final class TranslationCoordinatorTests: XCTestCase {
     func testDisabledSettingPreventsActivationAndCanBeReenabled() async throws {
         let defaults = try makeDefaults()
         defaults.set(false, forKey: "isEnabled")
+        var permissionChecks = 0
+        var resets = 0
         let coordinator = TranslationCoordinator(
-            defaults: defaults, selectedText: { nil }, wordAt: { _, _ in nil }, mouseLocation: { .zero }
+            defaults: defaults,
+            input: CaptureInput(
+                selection: { .empty },
+                wordAt: { _, _ in nil },
+                mouseLocation: { .zero },
+                requestPermissions: { permissionChecks += 1 },
+                resetContent: { resets += 1 }
+            )
         )
         defer { coordinator.deactivate() }
         coordinator.activate()
         XCTAssertFalse(coordinator.isActive)
+        XCTAssertEqual(permissionChecks, 0)
         coordinator.isEnabled = true
         XCTAssertTrue(coordinator.isActive)
+        XCTAssertEqual(permissionChecks, 1)
+        coordinator.toggle()
+        XCTAssertEqual(resets, 1)
+        coordinator.toggle()
+        XCTAssertEqual(permissionChecks, 1)
         coordinator.isEnabled = false
+        XCTAssertEqual(resets, 2)
         XCTAssertFalse(coordinator.isActive)
         XCTAssertEqual(defaults.bool(forKey: "isEnabled"), false)
     }
@@ -32,8 +48,12 @@ final class TranslationCoordinatorTests: XCTestCase {
         defaults.set(1.0, forKey: "pollInterval")
         var selections = 0
         let coordinator = TranslationCoordinator(
-            defaults: defaults, selectedText: { selections += 1; return nil },
-            wordAt: { _, _ in nil }, mouseLocation: { .zero }
+            defaults: defaults,
+            input: CaptureInput(
+                selection: { selections += 1; return .empty },
+                wordAt: { _, _ in nil },
+                mouseLocation: { .zero }
+            )
         )
         coordinator.activate()
         defer { coordinator.deactivate() }
@@ -62,8 +82,12 @@ final class TranslationCoordinatorTests: XCTestCase {
         defaults.set(1.0, forKey: "pollInterval")
         var sizes: [CGSize] = []
         let coordinator = TranslationCoordinator(
-            defaults: defaults, selectedText: { nil },
-            wordAt: { _, size in sizes.append(size); return nil }, mouseLocation: { .zero }
+            defaults: defaults,
+            input: CaptureInput(
+                selection: { .empty },
+                wordAt: { _, size in sizes.append(size); return nil },
+                mouseLocation: { .zero }
+            )
         )
         coordinator.activate()
         defer { coordinator.deactivate() }
@@ -90,12 +114,16 @@ final class TranslationCoordinatorTests: XCTestCase {
             return self.reply(request, "done")
         }
         let coordinator = TranslationCoordinator(
-            defaults: try makeDefaults(), service: service, selectedText: { nil },
-            wordAt: { _, size in
-                if size.width == 400 { await withCheckedContinuation { pending = $0 } }
-                return .init(text: size.width == 400 ? "old" : "new",
-                             bounds: CGRect(x: 0, y: 0, width: 80, height: 30))
-            }, mouseLocation: { CGPoint(x: 10, y: 10) }
+            defaults: try makeDefaults(), service: service,
+            input: CaptureInput(
+                selection: { .empty },
+                wordAt: { _, size in
+                    if size.width == 400 { await withCheckedContinuation { pending = $0 } }
+                    return .init(text: size.width == 400 ? "old" : "new",
+                                 bounds: CGRect(x: 0, y: 0, width: 80, height: 30))
+                },
+                mouseLocation: { CGPoint(x: 10, y: 10) }
+            )
         )
         coordinator.activate()
         defer { coordinator.deactivate() }
@@ -153,8 +181,12 @@ final class TranslationCoordinatorTests: XCTestCase {
             return self.reply(request, "latest")
         }
         let coordinator = TranslationCoordinator(
-            defaults: try makeDefaults(), service: service, selectedText: { selection },
-            wordAt: { _, _ in ocrCount += 1; return nil }, mouseLocation: { .zero }
+            defaults: try makeDefaults(), service: service,
+            input: CaptureInput(
+                selection: { Selection(selection) },
+                wordAt: { _, _ in ocrCount += 1; return nil },
+                mouseLocation: { .zero }
+            )
         )
         coordinator.capturePreferences.interval = 1.0
         coordinator.onShowOverlay = { _, result in presented.append(result) }
@@ -196,8 +228,11 @@ final class TranslationCoordinatorTests: XCTestCase {
         }
         let coordinator = TranslationCoordinator(
             defaults: defaults, service: service,
-            selectedText: { selectionReads += 1; return "same" },
-            wordAt: { _, _ in XCTFail("Unexpected OCR"); return nil }, mouseLocation: { .zero }
+            input: CaptureInput(
+                selection: { selectionReads += 1; return .text("same") },
+                wordAt: { _, _ in XCTFail("Unexpected OCR"); return nil },
+                mouseLocation: { .zero }
+            )
         )
         coordinator.capturePreferences.interval = 1.0
         coordinator.onShowOverlay = { _, result in presented.append(result) }
@@ -228,12 +263,16 @@ final class TranslationCoordinatorTests: XCTestCase {
             return self.reply(request, "current")
         }
         let coordinator = TranslationCoordinator(
-            defaults: try makeDefaults(), service: service, selectedText: { selection },
-            wordAt: { _, _ in
-                await withCheckedContinuation { pending = $0 }
-                ocrReturned = true
-                return .init(text: "old", bounds: CGRect(x: 0, y: 0, width: 50, height: 20))
-            }, mouseLocation: { CGPoint(x: 10, y: 10) }
+            defaults: try makeDefaults(), service: service,
+            input: CaptureInput(
+                selection: { Selection(selection) },
+                wordAt: { _, _ in
+                    await withCheckedContinuation { pending = $0 }
+                    ocrReturned = true
+                    return .init(text: "old", bounds: CGRect(x: 0, y: 0, width: 50, height: 20))
+                },
+                mouseLocation: { CGPoint(x: 10, y: 10) }
+            )
         )
         coordinator.capturePreferences.interval = 1.0
         coordinator.onShowOverlay = { _, result in output.append(result.originalText) }
@@ -262,11 +301,15 @@ final class TranslationCoordinatorTests: XCTestCase {
             return self.reply(request, "result")
         }
         let coordinator = TranslationCoordinator(
-            defaults: try makeDefaults(), service: service, selectedText: { reads += 1; return nil },
-            wordAt: { _, _ in
-                ocrCount += 1
-                return .init(text: "word", bounds: CGRect(x: 0, y: 0, width: 100, height: 20))
-            }, mouseLocation: { point }
+            defaults: try makeDefaults(), service: service,
+            input: CaptureInput(
+                selection: { reads += 1; return .empty },
+                wordAt: { _, _ in
+                    ocrCount += 1
+                    return .init(text: "word", bounds: CGRect(x: 0, y: 0, width: 100, height: 20))
+                },
+                mouseLocation: { point }
+            )
         )
         coordinator.capturePreferences.interval = 1.0
         coordinator.onShowOverlay = { _, result in if !result.isLoading { results += 1 } }
@@ -276,15 +319,164 @@ final class TranslationCoordinatorTests: XCTestCase {
         await waitUntil { results == 1 }
         point = CGPoint(x: 80, y: 10)
         coordinator.requestCapture()
-        await waitUntil { reads == 2 }
+        await waitUntil { reads == 3 } // One extra check before sending a recognized word.
         XCTAssertEqual(ocrCount, 1)
         point = CGPoint(x: 210, y: 90)
         coordinator.requestCapture()
         await waitUntil { ocrCount == 2 && hides == 1 }
         coordinator.requestCapture()
-        await waitUntil { reads == 4 }
+        await waitUntil { reads == 5 }
         XCTAssertEqual(ocrCount, 2)
         XCTAssertEqual(requests, 1)
         XCTAssertEqual(results, 1)
+    }
+
+    func testSelectionMadeDuringSlowRecognitionTakesPriorityBeforeAnyRequest() async throws {
+        var selection: String?
+        var pending: CheckedContinuation<Void, Never>?
+        var requests: [String] = []
+        let service = TranslationService { request in
+            let components = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)
+            requests.append(components?.queryItems?.first { $0.name == "q" }?.value ?? "")
+            return self.reply(request, "done")
+        }
+        let coordinator = TranslationCoordinator(
+            defaults: try makeDefaults(), service: service,
+            input: CaptureInput(
+                selection: { Selection(selection) },
+                wordAt: { _, _ in
+                    await withCheckedContinuation { pending = $0 }
+                    return .init(text: "stale", bounds: CGRect(x: 0, y: 0, width: 100, height: 30))
+                },
+                mouseLocation: { CGPoint(x: 20, y: 15) }
+            )
+        )
+        coordinator.capturePreferences.interval = 1
+        coordinator.activate()
+        defer { coordinator.deactivate() }
+        await waitUntil { pending != nil }
+        selection = "latest selection"
+        try XCTUnwrap(pending).resume()
+        await waitUntil { requests.count == 1 }
+        XCTAssertEqual(requests, ["latest selection"])
+    }
+
+    func testSecureFocusAndProtectedPointerNeverReadOrTranslateText() async throws {
+        var secure = true
+        var protectedFocus = true
+        var checks = 0
+        var hitTests = 0
+        var textReads = 0
+        let input = CaptureInput(
+            selection: {
+                checks += 1
+                return SelectionDetector.selection(subrole: protectedFocus ? "AXSecureTextField" : "AXSearchField") {
+                    textReads += 1
+                    return nil
+                }
+            },
+            wordAt: { _, _ in XCTFail("OCR on protected input"); return nil },
+            mouseLocation: { .zero },
+            secureInput: { secure },
+            permitsHover: { _ in hitTests += 1; return false }
+        )
+        let service = TranslationService { _ in XCTFail("Protected text submitted"); throw CancellationError() }
+        let coordinator = TranslationCoordinator(defaults: try makeDefaults(), service: service, input: input)
+        coordinator.onShowOverlay = { _, _ in XCTFail("Protected text displayed") }
+        coordinator.capturePreferences.interval = 1
+        coordinator.activate()
+        defer { coordinator.deactivate() }
+        coordinator.requestCapture(force: true)
+        await Task.yield()
+        XCTAssertEqual(checks, 0)
+        secure = false
+        coordinator.requestCapture(force: true)
+        await waitUntil { checks == 1 }
+        XCTAssertEqual(hitTests, 0)
+        XCTAssertEqual(textReads, 0)
+        protectedFocus = false
+        coordinator.requestCapture(force: true)
+        await waitUntil { hitTests == 1 }
+        XCTAssertEqual(textReads, 1)
+        XCTAssertEqual(SelectionDetector.selection(subrole: nil) { "  test  " }, .text("test"))
+        XCTAssertEqual(SelectionDetector.topLeftPoint(CGPoint(x: -301, y: 1175), primaryHeight: 1080),
+                       CGPoint(x: -301, y: -95))
+    }
+
+    func testDraggingOnlySubmitsTheFinalSelectionAndClearsProtectedResults() async throws {
+        var dragging = true
+        var selection = Selection.empty
+        var reads = 0
+        var requests = 0
+        var shown: [String] = []
+        var hides = 0
+        let service = TranslationService { request in
+            requests += 1
+            XCTAssertTrue(request.url!.query!.contains("q=final"))
+            return self.reply(request, "finished")
+        }
+        let input = CaptureInput(
+            selection: { reads += 1; return selection },
+            wordAt: { _, _ in XCTFail("Unexpected capture"); return nil },
+            mouseLocation: { .zero },
+            dragging: { dragging }
+        )
+        let coordinator = TranslationCoordinator(defaults: try makeDefaults(), service: service, input: input)
+        coordinator.onShowOverlay = { _, result in shown.append(result.originalText) }
+        coordinator.onHideOverlay = { hides += 1 }
+        coordinator.capturePreferences.interval = 1
+        coordinator.activate()
+        defer { coordinator.deactivate() }
+        for suffix in 0..<50 {
+            selection = .text("draft \(suffix)")
+            coordinator.requestCapture()
+            await Task.yield()
+        }
+        XCTAssertEqual(reads, 0)
+        XCTAssertEqual(requests, 0)
+        selection = .text("final")
+        dragging = false
+        coordinator.requestCapture()
+        await waitUntil { shown.count == 2 }
+        XCTAssertEqual(shown, ["final", "final"])
+        XCTAssertEqual(requests, 1)
+        dragging = true
+        coordinator.interactingWithOverlay = { true }
+        coordinator.requestCapture()
+        await waitUntil { reads == 2 }
+        XCTAssertEqual(hides, 0)
+        dragging = false
+        selection = .protected
+        coordinator.requestCapture()
+        await waitUntil { hides == 1 }
+        coordinator.targetLanguageCode = "ja"
+        await Task.yield()
+        XCTAssertEqual(requests, 1)
+    }
+
+    func testProtectedInputDuringOCRDiscardsTheResultWithoutSendingIt() async throws {
+        var secure = false
+        var pending: CheckedContinuation<Void, Never>?
+        var returned = false
+        let service = TranslationService { _ in XCTFail("Unexpected network request"); throw CancellationError() }
+        let input = CaptureInput(
+            selection: { .empty },
+            wordAt: { _, _ in
+                await withCheckedContinuation { pending = $0 }
+                returned = true
+                return .init(text: "discard", bounds: CGRect(x: 0, y: 0, width: 40, height: 20))
+            },
+            mouseLocation: { .zero },
+            secureInput: { secure }
+        )
+        let coordinator = TranslationCoordinator(defaults: try makeDefaults(), service: service, input: input)
+        coordinator.onShowOverlay = { _, _ in XCTFail("Unexpected result") }
+        coordinator.activate()
+        defer { coordinator.deactivate() }
+        await waitUntil { pending != nil }
+        secure = true
+        try XCTUnwrap(pending).resume()
+        await waitUntil { returned }
+        try await Task.sleep(for: .milliseconds(30))
     }
 }

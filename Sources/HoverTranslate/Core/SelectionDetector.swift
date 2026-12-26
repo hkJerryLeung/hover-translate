@@ -1,32 +1,86 @@
 import AppKit
+import Carbon.HIToolbox
 
-/// Reads the frontmost selection off the main actor.
-final class SelectionDetector {
-    func getSelectedText() async -> String? {
-        guard AXIsProcessTrusted(), !Task.isCancelled else { return nil }
+/// A protected field must suppress OCR as well as selection translation.
+enum Selection: Equatable {
+    case empty
+    case text(String)
+    case protected
+
+    init(_ raw: String?) {
+        guard let text = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              text.count >= 2 else { self = .empty; return }
+        self = .text(text)
+    }
+}
+
+/// Synchronous Accessibility IPC runs outside the main actor. No clipboard fallback.
+struct SelectionDetector {
+    func selection() async -> Selection {
+        guard !Task.isCancelled, !IsSecureEventInputEnabled() else { return .protected }
+        guard AXIsProcessTrusted() else { return .empty }
         let system = AXUIElementCreateSystemWide()
-        guard let app = element(system, kAXFocusedApplicationAttribute),
-              let focused = element(app, kAXFocusedUIElementAttribute),
-              !Task.isCancelled else { return nil }
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(focused, kAXSelectedTextAttribute as CFString, &value) == .success else {
-            return nil
+        do {
+            guard let app = try element(system, kAXFocusedApplicationAttribute),
+                  let focused = try element(app, kAXFocusedUIElementAttribute) else { return .empty }
+            let subrole = try attribute(focused, kAXSubroleAttribute) as? String
+            return try Self.selection(subrole: subrole) {
+                guard !IsSecureEventInputEnabled() else { throw CancellationError() }
+                return try attribute(focused, kAXSelectedTextAttribute) as? String
+            }
+        } catch {
+            // An unresponsive or obsolete element is not evidence of an empty selection.
+            return .protected
         }
-        return value as? String
     }
 
-    private func element(_ parent: AXUIElement, _ attribute: String) -> AXUIElement? {
+    static func selection(subrole: String?, read: () throws -> String?) rethrows -> Selection {
+        guard subrole != kAXSecureTextFieldSubrole as String else { return .protected }
+        return try Selection(read())
+    }
+
+    static func topLeftPoint(_ point: CGPoint, primaryHeight: CGFloat) -> CGPoint {
+        CGPoint(x: point.x, y: primaryHeight - point.y)
+    }
+
+    /// Also check an unfocused password field under the pointer. This lookup is
+    /// only needed immediately before OCR, never during a steady hover.
+    func permitsHover(at point: CGPoint) async -> Bool {
+        guard !Task.isCancelled, !IsSecureEventInputEnabled() else { return false }
+        guard AXIsProcessTrusted() else { return true }
+        let position = Self.topLeftPoint(point, primaryHeight: CGDisplayBounds(CGMainDisplayID()).height)
+        var target: AXUIElement?
+        let status = AXUIElementCopyElementAtPosition(
+            AXUIElementCreateSystemWide(), Float(position.x), Float(position.y), &target
+        )
+        if status == .noValue || status == .notImplemented { return true }
+        guard status == .success, let target else { return false }
+        do {
+            let subrole = try attribute(target, kAXSubroleAttribute) as? String
+            return subrole != kAXSecureTextFieldSubrole as String
+        } catch {
+            return false
+        }
+    }
+
+    private func attribute(_ parent: AXUIElement, _ name: String) throws -> CFTypeRef? {
+        try Task.checkCancellation()
         var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(parent, attribute as CFString, &value) == .success,
-              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        switch AXUIElementCopyAttributeValue(parent, name as CFString, &value) {
+        case .success: return value
+        case .attributeUnsupported, .noValue, .notImplemented: return nil
+        default: throw CancellationError()
+        }
+    }
+
+    private func element(_ parent: AXUIElement, _ name: String) throws -> AXUIElement? {
+        guard let value = try attribute(parent, name) else { return nil }
+        guard CFGetTypeID(value) == AXUIElementGetTypeID() else { throw CancellationError() }
         return (value as! AXUIElement)
     }
 
-    func checkPermission() -> Bool {
-        AXIsProcessTrusted()
-    }
-
-    func requestPermission() {
+    func requestPermissionIfNeeded() {
+        guard !AXIsProcessTrusted() else { return }
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary
         AXIsProcessTrustedWithOptions(options)
     }

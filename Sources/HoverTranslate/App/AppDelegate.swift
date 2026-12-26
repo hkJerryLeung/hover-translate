@@ -17,6 +17,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         translationCoordinator.onHideOverlay = { [weak self] in
             self?.overlayPanel?.hideOverlay()
         }
+        translationCoordinator.interactingWithOverlay = { [weak self] in
+            guard let panel = self?.overlayPanel, panel.isVisible, !panel.ignoresMouseEvents else { return false }
+            return panel.frame.contains(NSEvent.mouseLocation)
+        }
         translationCoordinator.start()
         translationCoordinator.activate()
         

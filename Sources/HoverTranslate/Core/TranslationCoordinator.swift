@@ -40,9 +40,7 @@ final class TranslationCoordinator: ObservableObject {
             guard isActive else { return }
             if oldValue.interval != capturePreferences.interval { schedulePolling() }
             if oldValue.size != capturePreferences.size {
-                captureTask?.cancel()
-                captureTask = nil
-                lastCaptureLocation = nil
+                cancelCapture()
                 if reading?.wordBounds != nil { clearReading() }
             }
         }
@@ -52,7 +50,7 @@ final class TranslationCoordinator: ObservableObject {
             guard targetLanguageCode != oldValue else { return }
             defaults.set(targetLanguageCode, forKey: "targetLanguage")
             translationService.setTargetLanguage(code: targetLanguageCode)
-            if isActive, let reading { translate(reading) }
+            if inputReady(), let reading { translate(reading) }
         }
     }
 
@@ -60,19 +58,18 @@ final class TranslationCoordinator: ObservableObject {
     var onHideOverlay: (() -> Void)?
 
     private let defaults: UserDefaults
-    private let screenCapture = ScreenCapture()
-    private let selectionDetector = SelectionDetector()
+    private let input: CaptureInput
+    private var didRequestPermissions = false
+    var interactingWithOverlay: () -> Bool = { false }
     private let hotkeyManager = HotkeyManager()
     private let translationService: TranslationService
-    private let selectedText: () async -> String?
-    private let wordAt: (CGPoint, CGSize) async throws -> HoverWord?
-    private let mouseLocation: () -> CGPoint
     private var speechSynth: AVSpeechSynthesizer?
     private var isOptionHeld = false
     private var lastSpokenText = ""
 
     private var pollTimer: Timer?
     private var captureTask: Task<Void, Never>?
+    private var forcePending = false
     private var translationTask: Task<Void, Never>?
     private var reading: Reading?
     private var lastCaptureLocation: CGPoint?
@@ -83,32 +80,18 @@ final class TranslationCoordinator: ObservableObject {
     init(
         defaults: UserDefaults = .standard,
         service: TranslationService? = nil,
-        selectedText: (() async -> String?)? = nil,
-        wordAt: ((CGPoint, CGSize) async throws -> HoverWord?)? = nil,
-        mouseLocation: (() -> CGPoint)? = nil
+        input: CaptureInput? = nil
     ) {
         self.defaults = defaults
         capturePreferences = CapturePreferences(defaults: defaults)
         translationService = service ?? TranslationService()
-        self.selectedText = selectedText ?? { [selectionDetector] in
-            await selectionDetector.getSelectedText()
-        }
-        self.wordAt = wordAt ?? { [screenCapture, recognizer = TextRecognizer()] point, size in
-            guard let capture = try await screenCapture.capture(around: point, size: size) else { return nil }
-            let words = try await recognizer.recognizeWords(in: capture.image)
-            guard let closest = capture.region.closestWord(in: words) else { return nil }
-            return HoverWord(text: closest.word, bounds: capture.region.globalRect(closest.boundingBox))
-        }
-        self.mouseLocation = mouseLocation ?? { [tracker = MouseTracker()] in tracker.currentLocation }
+        self.input = input ?? .live()
         targetLanguageCode = defaults.string(forKey: "targetLanguage") ?? "zh-Hant"
         isEnabled = defaults.object(forKey: "isEnabled") as? Bool ?? true
         translationService.setTargetLanguage(code: targetLanguageCode)
     }
 
     func start() {
-        if !screenCapture.checkPermission() { screenCapture.requestPermission() }
-        if !selectionDetector.checkPermission() { selectionDetector.requestPermission() }
-
         hotkeyManager.onOptionKeyDown = { [weak self] in
             guard let self, self.isActive else { return }
             self.isOptionHeld = true
@@ -136,6 +119,11 @@ final class TranslationCoordinator: ObservableObject {
 
     func activate() {
         guard isEnabled, !isActive else { return }
+        if !didRequestPermissions {
+            didRequestPermissions = true
+            input.requestPermissions()
+        }
+        guard isEnabled else { return }
         isActive = true
         requestCapture()
         schedulePolling()
@@ -152,16 +140,25 @@ final class TranslationCoordinator: ObservableObject {
         isActive = false
         pollTimer?.invalidate()
         pollTimer = nil
-        captureTask?.cancel()
-        captureTask = nil
+        cancelCapture()
+        input.resetContent()
         clearReading()
         translationService.clearCache()
         isOptionHeld = false
-        lastSpokenText = ""
-        speechSynth?.stopSpeaking(at: .immediate)
+    }
+
+    private func cancelCapture() {
+        captureTask?.cancel()
+        captureTask = nil
+        lastCaptureLocation = nil
+        forcePending = false
     }
 
     private func clearReading() {
+        if !lastSpokenText.isEmpty {
+            lastSpokenText = ""
+            speechSynth?.stopSpeaking(at: .immediate)
+        }
         translationTask?.cancel()
         translationTask = nil
         lastCaptureLocation = nil
@@ -169,28 +166,57 @@ final class TranslationCoordinator: ObservableObject {
         reading = nil
     }
 
-    // A slow translation must not block the next selection or pointer update.
+    /// Check again across every suspension. A protected field or a drag must
+    /// also invalidate OCR and pending network responses from the previous state.
+    private func inputReady() -> Bool {
+        guard isActive, !Task.isCancelled else { return false }
+        if input.secureInput() || (input.dragging() && !interactingWithOverlay()) {
+            cancelCapture()
+            clearReading()
+            return false
+        }
+        return true
+    }
+
     func requestCapture(force: Bool = false) {
-        guard isActive, captureTask == nil else { return }
+        guard inputReady() else { return }
+        guard captureTask == nil else {
+            if force { forcePending = true }
+            return
+        }
         captureTask = Task { [weak self] in
-            guard let self, !Task.isCancelled else { return }
+            guard let self, self.inputReady() else { return }
             await self.capture(force: force)
-            if !Task.isCancelled { self.captureTask = nil }
+            guard !Task.isCancelled else { return }
+            self.captureTask = nil
+            let retry = self.forcePending && self.isOptionHeld && self.reading == nil
+            self.forcePending = false
+            if retry { self.requestCapture(force: true) }
+        }
+    }
+
+    /// Return true if a selection or a privacy boundary took precedence over OCR.
+    private func handleSelection() async -> Bool {
+        let selection = await input.selection()
+        guard inputReady() else { return true }
+        switch selection {
+        case .protected:
+            clearReading()
+            return true
+        case .text(let text):
+            if reading?.wordBounds != nil || reading?.text != text {
+                translate(Reading(text: text, at: input.mouseLocation(), wordBounds: nil))
+            }
+            speakIfRequested(text)
+            return true
+        case .empty:
+            return false
         }
     }
 
     private func capture(force: Bool) async {
-        let selection = await selectedText()?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard isActive, !Task.isCancelled else { return }
-        let point = mouseLocation()
-        if let selection, selection.count >= 2 {
-            if reading?.wordBounds != nil || reading?.text != selection {
-                translate(Reading(text: selection, at: point, wordBounds: nil))
-            }
-            speakIfRequested(selection)
-            return
-        }
-
+        guard !(await handleSelection()) else { return }
+        let point = input.mouseLocation()
         if let reading {
             if let bounds = reading.wordBounds, isNear(point, bounds) {
                 speakIfRequested(reading.text)
@@ -202,9 +228,10 @@ final class TranslationCoordinator: ObservableObject {
            hypot(point.x - last.x, point.y - last.y) < minMouseMovement { return }
         lastCaptureLocation = point
 
-        guard let word = try? await wordAt(point, capturePreferences.size), isActive, !Task.isCancelled,
-              word.text.count >= 2, isNear(point, word.bounds),
-              isNear(mouseLocation(), word.bounds) else { return }
+        guard await input.permitsHover(point), inputReady(),
+              let word = try? await input.wordAt(point, capturePreferences.size), inputReady(),
+              word.text.count >= 2, isNear(point, word.bounds), isNear(input.mouseLocation(), word.bounds),
+              !(await handleSelection()), isNear(input.mouseLocation(), word.bounds) else { return }
         translate(Reading(text: word.text, at: point, wordBounds: word.bounds))
         speakIfRequested(word.text)
     }
@@ -220,7 +247,7 @@ final class TranslationCoordinator: ObservableObject {
             originalText: next.text, translatedText: "翻譯中...", isLoading: true, isSelection: next.wordBounds == nil
         ))
         translationTask = Task { [weak self, translationService] in
-            guard !Task.isCancelled else { return }
+            guard self?.inputReady() == true else { return }
             let output: String
             do {
                 output = try await translationService.translate(next.text)
@@ -229,7 +256,7 @@ final class TranslationCoordinator: ObservableObject {
             } catch {
                 output = "⚠️ \(error.localizedDescription)"
             }
-            guard let self, self.isActive, !Task.isCancelled else { return }
+            guard let self, self.inputReady() else { return }
             self.onShowOverlay?(next.at, TranslationResult(
                 originalText: next.text, translatedText: output, isLoading: false, isSelection: next.wordBounds == nil
             ))

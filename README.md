@@ -29,7 +29,7 @@ HoverTranslate is a lightweight, native macOS menu bar application that provides
 
 ## ⚙️ Permissions
 
-To work its magic, HoverTranslate requires certain system permissions on its first launch:
+HoverTranslate requests missing permissions the first time translation is enabled. With translation disabled in Settings, launch does not ask for screen or selection access.
 
 1. **Screen Recording**: Required for the OCR (Optical Character Recognition) engine to capture the words under your mouse cursor.
    - *System Settings* → *Privacy & Security* → *Screen Recording*
@@ -51,7 +51,11 @@ Under **設定 → 進階**, adjust the OCR area in screen points (default 400 �
 
 ## Translation and privacy
 
-The app uses Accessibility to read a selection and Vision to recognize a word near the pointer. Screenshots stay on the Mac. While translation is active, the selected text or recognized word is sent to Google Translate over HTTPS. Avoid enabling translation over sensitive material. Changing the target language translates the current text again. Pausing cancels pending requests, hides the overlay and clears the in-memory translation cache. It cannot recall requests that already reached the service.
+Vision recognizes words locally. Screenshots stay on the Mac. While translation is active, the selected text or recognized word is sent to Google Translate over HTTPS. The app waits for a mouse drag to finish and checks for a newer selection before sending a recognized word. Changing the target language translates the current text again.
+
+HoverTranslate skips translation while macOS reports secure input, or when Accessibility identifies a secure text field in focus or under the pointer during a hover check. Some apps do not expose these indicators. Without Accessibility access, hover translation can still run but cannot check the field's role. Pause before opening sensitive material.
+
+Pausing cancels pending requests, hides the overlay and clears the in-memory translation cache and capture filter. It cannot recall requests that have already reached Google.
 
 ## Testing
 
