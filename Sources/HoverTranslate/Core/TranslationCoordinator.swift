@@ -11,6 +11,7 @@ struct TranslationResult {
 }
 
 /// Coordinates the entire translation pipeline
+@MainActor
 class TranslationCoordinator: ObservableObject {
     // MARK: - Published state
     @Published var isEnabled: Bool = true {
@@ -194,7 +195,7 @@ class TranslationCoordinator: ObservableObject {
         let mouseLocation = await MainActor.run { mouseTracker.currentLocation }
         
         // *** Priority 1: Check for selected text (for phrasal verbs / sentences) ***
-        if let selectedText = selectionDetector.getSelectedText(), selectedText.count >= 2 {
+        if let selectedText = await selectionDetector.getSelectedText(), selectedText.count >= 2 {
             // Has selected text — translate the entire selection
             if speakResult || isOptionHeld {
                 speak(selectedText)

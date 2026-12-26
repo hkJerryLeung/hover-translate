@@ -49,7 +49,6 @@ class TextRecognizer {
                     for wordStr in wordParts {
                         // Try to get bounding box for this specific word
                         if let range = fullText.range(of: wordStr) {
-                            let nsRange = NSRange(range, in: fullText)
                             if let box = try? candidate.boundingBox(for: range) {
                                 words.append(RecognizedWord(
                                     word: wordStr,

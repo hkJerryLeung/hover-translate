@@ -1,90 +1,90 @@
 import Foundation
 
-/// Provides translation using Google Translate free endpoint
-class TranslationService: ObservableObject {
-    
-    /// Cached translation results
+/// Keep selected text and translations in memory only.
+@MainActor
+final class TranslationService: ObservableObject {
+    typealias Loader = (URLRequest) async throws -> (Data, URLResponse)
+    private let load: Loader
     private var cache = [String: String]()
     private let maxCacheSize = 300
-    
-    /// Target language code
-    @Published var targetLanguageCode: String = "zh-TW"
-    
-    /// Translate text via Google Translate
+    private var cacheGeneration = 0
+
+    @Published private(set) var targetLanguageCode = "zh-TW"
+
+    init(load: Loader? = nil) {
+        if let load {
+            self.load = load
+        } else {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.urlCache = nil
+            configuration.httpCookieStorage = nil
+            let session = URLSession(configuration: configuration)
+            self.load = { try await session.data(for: $0) }
+        }
+    }
+
     func translate(_ text: String) async throws -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return text }
-        guard trimmed.count >= 2 else { return text }  // Skip single characters
-        
-        // Check cache
-        let cacheKey = "\(trimmed)_\(targetLanguageCode)"
-        if let cached = cache[cacheKey] {
-            return cached
-        }
-        
-        // URL-encode the text
-        guard let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else {
-            throw TranslationError.invalidURL
-        }
-        
-        // Google Translate free endpoint
-        let urlString = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=\(targetLanguageCode)&dt=t&q=\(encoded)"
-        
-        guard let url = URL(string: urlString) else {
-            throw TranslationError.invalidURL
-        }
-        
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 5.0
-        
-        let (data, response) = try await URLSession.shared.data(for: request)
-        
-        guard let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200 else {
+        guard trimmed.count >= 2 else { return text }
+        try Task.checkCancellation()
+        if let cached = cache[trimmed] { return cached }
+
+        let generation = cacheGeneration
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "translate.googleapis.com"
+        components.path = "/translate_a/single"
+        components.queryItems = [
+            URLQueryItem(name: "client", value: "gtx"),
+            URLQueryItem(name: "sl", value: "auto"),
+            URLQueryItem(name: "tl", value: targetLanguageCode),
+            URLQueryItem(name: "dt", value: "t"),
+            URLQueryItem(name: "q", value: trimmed)
+        ]
+        // Form decoders read a literal plus as a space, even in "C++".
+        components.percentEncodedQuery = components.percentEncodedQuery?
+            .replacingOccurrences(of: "+", with: "%2B")
+        guard let url = components.url else { throw TranslationError.invalidURL }
+
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+        let (data, response) = try await load(request)
+        try Task.checkCancellation()
+        guard generation == cacheGeneration else { throw CancellationError() }
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
             throw TranslationError.httpError
         }
-        
-        // Parse the response — Google returns nested arrays: [[[translated, original, ...]]]
-        guard let json = try JSONSerialization.jsonObject(with: data) as? [Any],
+
+        // Google returns nested arrays of [translated fragment, original, ...].
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [Any],
               let sentences = json.first as? [Any] else {
             throw TranslationError.parseError
         }
-        
-        // Concatenate all translated sentence fragments
-        var translatedText = ""
-        for sentence in sentences {
-            if let sentenceArray = sentence as? [Any],
-               let translated = sentenceArray.first as? String {
-                translatedText += translated
-            }
-        }
-        
-        guard !translatedText.isEmpty else {
-            throw TranslationError.parseError
-        }
-        
-        // Cache result
+        let result = sentences.compactMap { ($0 as? [Any])?.first as? String }.joined()
+        guard !result.isEmpty else { throw TranslationError.parseError }
+
         if cache.count >= maxCacheSize {
-            let keysToRemove = Array(cache.keys.prefix(maxCacheSize / 2))
-            for key in keysToRemove {
+            for key in Array(cache.keys.prefix(maxCacheSize / 2)) {
                 cache.removeValue(forKey: key)
             }
         }
-        cache[cacheKey] = translatedText
-        
-        return translatedText
+        cache[trimmed] = result
+        return result
     }
-    
-    /// Update target language
+
     func setTargetLanguage(code: String) {
+        let next: String
         switch code {
-        case "zh-Hant": targetLanguageCode = "zh-TW"
-        case "zh-Hans": targetLanguageCode = "zh-CN"
-        default: targetLanguageCode = code
+        case "zh-Hant": next = "zh-TW"
+        case "zh-Hans": next = "zh-CN"
+        default: next = code
         }
-        cache.removeAll()
+        guard targetLanguageCode != next else { return }
+        targetLanguageCode = next
+        clearCache()
     }
-    
+
     func clearCache() {
+        cacheGeneration += 1
         cache.removeAll()
     }
 }
@@ -93,7 +93,7 @@ enum TranslationError: Error, LocalizedError {
     case invalidURL
     case httpError
     case parseError
-    
+
     var errorDescription: String? {
         switch self {
         case .invalidURL: return "Invalid URL"

@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import Combine
 
+@MainActor
 class AppDelegate: NSObject, NSApplicationDelegate {
     let translationCoordinator = TranslationCoordinator()
     private var overlayPanel: OverlayPanel?

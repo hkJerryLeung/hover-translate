@@ -5,7 +5,7 @@ class SelectionDetector {
     
     /// Get the currently selected text from the focused UI element
     /// Requires Accessibility permission
-    func getSelectedText() -> String? {
+    func getSelectedText() async -> String? {
         let systemElement = AXUIElementCreateSystemWide()
         
         // Get the focused application
