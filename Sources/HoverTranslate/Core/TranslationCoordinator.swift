@@ -68,7 +68,9 @@ final class TranslationCoordinator: ObservableObject {
     private var lastSpokenText = ""
 
     private var pollTimer: Timer?
-    private var captureTask: Task<Void, Never>?
+    private var selectionTask: Task<Void, Never>?
+    private var recognitionTask: Task<Void, Never>?
+    private var candidate: (word: HoverWord, point: CGPoint)?
     private var forcePending = false
     private var translationTask: Task<Void, Never>?
     private var reading: Reading?
@@ -165,8 +167,15 @@ final class TranslationCoordinator: ObservableObject {
     }
 
     private func cancelCapture() {
-        captureTask?.cancel()
-        captureTask = nil
+        selectionTask?.cancel()
+        selectionTask = nil
+        cancelRecognition()
+    }
+
+    private func cancelRecognition() {
+        recognitionTask?.cancel()
+        recognitionTask = nil
+        candidate = nil
         lastCaptureLocation = nil
         forcePending = false
     }
@@ -197,25 +206,29 @@ final class TranslationCoordinator: ObservableObject {
     func requestCapture(force: Bool = false) {
         guard inputReady() else { return }
         if let quietUntil, ContinuousClock.now < quietUntil { return }
-        guard captureTask == nil else {
-            if force { forcePending = true }
-            return
-        }
-        captureTask = Task { [weak self] in
+        if force { forcePending = true }
+        guard selectionTask == nil else { return }
+        selectionTask = Task { [weak self] in
             guard let self, self.inputReady() else { return }
-            await self.capture(force: force)
-            guard !Task.isCancelled else { return }
-            self.captureTask = nil
-            let retry = self.forcePending && self.isOptionHeld && self.reading == nil
-            self.forcePending = false
-            if retry { self.requestCapture(force: true) }
+            // Check a fresh selection after OCR, even if the result arrives
+            // while a previous Accessibility lookup is still in progress.
+            let ready = self.candidate
+            self.candidate = nil
+            let selection = await self.input.selection()
+            guard self.inputReady() else { return }
+            self.selectionTask = nil
+            if selection != .empty {
+                self.cancelRecognition()
+                self.handleSelection(selection)
+            } else if self.candidate != nil {
+                self.requestCapture()
+            } else {
+                self.handleHover(ready)
+            }
         }
     }
 
-    /// Return true if a selection or a privacy boundary took precedence over OCR.
-    private func handleSelection() async -> Bool {
-        let selection = await input.selection()
-        guard inputReady() else { return true }
+    private func handleSelection(_ selection: Selection) {
         if showingSizeWarning && selection != .tooLong { clearReading() }
         switch selection {
         case .tooLong:
@@ -228,42 +241,58 @@ final class TranslationCoordinator: ObservableObject {
                     isLoading: false
                 ))
             }
-            return true
         case .protected:
             endPronunciation()
             clearReading()
-            return true
         case .text(let text):
             if reading?.wordBounds != nil || reading?.text != text {
                 translate(Reading(text: text, at: input.mouseLocation(), wordBounds: nil))
             }
             speakIfRequested(text)
-            return true
         case .empty:
-            return false
+            break
         }
     }
 
-    private func capture(force: Bool) async {
-        guard !(await handleSelection()) else { return }
+    private func handleHover(_ ready: (word: HoverWord, point: CGPoint)?) {
+        if showingSizeWarning { clearReading() }
         let point = input.mouseLocation()
         if let reading {
             if let bounds = reading.wordBounds, isNear(point, bounds) {
+                forcePending = false
                 speakIfRequested(reading.text)
                 return
             }
             clearReading()
         }
-        if !force, let last = lastCaptureLocation,
+        if let ready, isNear(point, ready.word.bounds) {
+            forcePending = false
+            translate(Reading(text: ready.word.text, at: ready.point, wordBounds: ready.word.bounds))
+            speakIfRequested(ready.word.text)
+            return
+        }
+        guard recognitionTask == nil else { return }
+        if !forcePending, let last = lastCaptureLocation,
            hypot(point.x - last.x, point.y - last.y) < minMouseMovement { return }
-        lastCaptureLocation = point
 
-        guard await input.permitsHover(point), inputReady(),
-              let word = try? await input.wordAt(point, capturePreferences.size), inputReady(),
-              word.text.count >= 2, isNear(point, word.bounds), isNear(input.mouseLocation(), word.bounds),
-              !(await handleSelection()), isNear(input.mouseLocation(), word.bounds) else { return }
-        translate(Reading(text: word.text, at: point, wordBounds: word.bounds))
-        speakIfRequested(word.text)
+        lastCaptureLocation = point
+        forcePending = false
+        let size = capturePreferences.size
+        // Model loading and Vision can be slow. Keep selection polling available
+        // and allow at most one outstanding hover for this capture context.
+        recognitionTask = Task { [weak self, input] in
+            guard !Task.isCancelled else { return }
+            let allowed = await input.permitsHover(point)
+            guard self?.inputReady() == true else { return }
+            let word = allowed ? try? await input.wordAt(point, size) : nil
+            guard let self, self.inputReady() else { return }
+            self.recognitionTask = nil
+            if let word, word.text.count >= 2, self.isNear(point, word.bounds),
+               self.isNear(input.mouseLocation(), word.bounds) {
+                self.candidate = (word, point)
+            }
+            if self.candidate != nil || self.forcePending { self.requestCapture() }
+        }
     }
 
     private func isNear(_ point: CGPoint, _ bounds: CGRect) -> Bool {

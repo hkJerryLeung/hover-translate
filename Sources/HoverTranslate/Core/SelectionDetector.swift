@@ -82,9 +82,12 @@ struct SelectionDetector {
         return (value as! AXUIElement)
     }
 
+    @MainActor
     func requestPermissionIfNeeded() {
         guard !AXIsProcessTrusted() else { return }
-        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary
+        // kAXTrustedCheckOptionPrompt is imported as mutable C storage.
+        // Use its immutable option key on the main actor.
+        let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
         AXIsProcessTrustedWithOptions(options)
     }
 }

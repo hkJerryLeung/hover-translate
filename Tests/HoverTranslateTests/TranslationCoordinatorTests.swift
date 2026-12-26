@@ -642,4 +642,84 @@ final class TranslationCoordinatorTests: XCTestCase {
         coordinator.requestCapture()
         await waitUntil { hides == 1 }
     }
+
+    func testNewSelectionCanFinishWhileTheVisionModelIsStillStarting() async throws {
+        var selection = Selection.empty
+        var pending: CheckedContinuation<Void, Never>?
+        var ocrFinished = false
+        var texts: [String] = []
+        let service = TranslationService { self.reply($0, "translated") }
+        let input = CaptureInput(
+            selection: { selection },
+            wordAt: { _, _ in
+                await withCheckedContinuation { pending = $0 }
+                ocrFinished = true
+                return .init(text: "old", bounds: CGRect(x: 0, y: 0, width: 70, height: 30))
+            },
+            mouseLocation: { .zero }
+        )
+        let coordinator = TranslationCoordinator(defaults: try makeDefaults(), service: service, input: input)
+        coordinator.capturePreferences.interval = 1
+        coordinator.onShowOverlay = { _, result in
+            if !result.isLoading { texts.append(result.originalText) }
+        }
+        coordinator.activate()
+        defer { coordinator.deactivate() }
+        await waitUntil { pending != nil }
+        selection = .text("keyboard selection")
+        coordinator.requestCapture()
+        let deadline = ContinuousClock.now + .milliseconds(250)
+        while texts.isEmpty && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(texts, ["keyboard selection"])
+        XCTAssertFalse(ocrFinished)
+        try XCTUnwrap(pending).resume()
+        await waitUntil { ocrFinished }
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(texts, ["keyboard selection"])
+    }
+
+    func testRecognitionFinishingMidLookupRequiresANewerSelectionCheck() async throws {
+        var pendingWord: CheckedContinuation<Void, Never>?
+        var pendingSelection: CheckedContinuation<Void, Never>?
+        var recognitionFinished = false
+        var reads = 0
+        var submissions: [String] = []
+        let service = TranslationService { request in
+            let url = try XCTUnwrap(request.url)
+            let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            submissions.append(components?.queryItems?.first { $0.name == "q" }?.value ?? "")
+            return self.reply(request, "done")
+        }
+        let input = CaptureInput(
+            selection: {
+                reads += 1
+                if reads == 1 { return .empty }
+                if reads == 2 {
+                    await withCheckedContinuation { pendingSelection = $0 }
+                    return .empty
+                }
+                return .text("new")
+            },
+            wordAt: { _, _ in
+                await withCheckedContinuation { pendingWord = $0 }
+                recognitionFinished = true
+                return .init(text: "old", bounds: CGRect(x: 0, y: 0, width: 45, height: 20))
+            },
+            mouseLocation: { .zero }
+        )
+        let coordinator = TranslationCoordinator(defaults: try makeDefaults(), service: service, input: input)
+        coordinator.capturePreferences.interval = 1
+        coordinator.activate()
+        defer { coordinator.deactivate() }
+        await waitUntil { pendingWord != nil }
+        coordinator.requestCapture()
+        await waitUntil { pendingSelection != nil }
+        try XCTUnwrap(pendingWord).resume()
+        await waitUntil { recognitionFinished }
+        XCTAssertTrue(submissions.isEmpty)
+        try XCTUnwrap(pendingSelection).resume()
+        await waitUntil { submissions.count == 1 }
+        XCTAssertEqual(submissions, ["new"])
+        XCTAssertEqual(reads, 3)
+    }
 }

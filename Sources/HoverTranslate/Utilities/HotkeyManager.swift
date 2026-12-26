@@ -2,6 +2,7 @@ import AppKit
 
 /// Only a deliberate hold of Option by itself starts speech. No typed characters
 /// are read or stored. AppKit dispatches local and global monitors on the main thread.
+@MainActor
 final class HotkeyManager {
     var onOptionKeyDown: (() -> Void)?
     var onOptionKeyUp: (() -> Void)?
@@ -9,19 +10,29 @@ final class HotkeyManager {
     var onScroll: (() -> Void)?
     var onClick: (() -> Void)?
 
-    private var globalMonitor: Any?
-    private var localMonitor: Any?
+    // Scope AppKit tokens to a single listening session. The holder also
+    // removes them if the owner goes away before the normal stop callback.
+    private final class Monitors {
+        var global: Any?
+        var local: Any?
+        deinit {
+            if let global { NSEvent.removeMonitor(global) }
+            if let local { NSEvent.removeMonitor(local) }
+        }
+    }
+    private var monitors: Monitors?
     private enum OptionState { case idle, pending, speaking, chord }
     private var option: OptionState = .idle
     private var pending: Task<Void, Never>?
 
     func startListening() {
-        guard globalMonitor == nil, localMonitor == nil else { return }
+        guard monitors == nil else { return }
+        let installed = Monitors()
         let mask: NSEvent.EventTypeMask = [.flagsChanged, .keyDown, .leftMouseDown, .scrollWheel]
-        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
+        installed.global = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
             _ = self?.handle(event)
         }
-        localMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+        installed.local = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
             // Scrolling or selecting inside the translation must leave the source intact.
             if (event.type == .scrollWheel || event.type == .leftMouseDown) && event.window is OverlayPanel {
                 return event
@@ -29,6 +40,7 @@ final class HotkeyManager {
             // Avoid routing the shortcut to the SwiftUI menu a second time.
             return self?.handle(event) == true ? nil : event
         }
+        monitors = installed
     }
 
     private func handle(_ event: NSEvent) -> Bool {
@@ -82,10 +94,7 @@ final class HotkeyManager {
     }
 
     func stopListening() {
-        if let globalMonitor { NSEvent.removeMonitor(globalMonitor); self.globalMonitor = nil }
-        if let localMonitor { NSEvent.removeMonitor(localMonitor); self.localMonitor = nil }
+        monitors = nil
         finishOption(next: .idle)
     }
-
-    deinit { stopListening() }
 }

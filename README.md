@@ -61,7 +61,9 @@ Long selections are split into sequential requests at paragraph, sentence, word 
 
 ## Testing
 
-Run `swift test -Xswiftc -warnings-as-errors` from a Mac with full Xcode. The tests exercise the request format, language changes, cancellation, multi-display coordinates and repeated words. Vision runs on generated text. The tests use fake translation responses and do not need screen capture or Accessibility permissions.
+Run `swift test -Xswiftc -strict-concurrency=complete -Xswiftc -warnings-as-errors` from a Mac with full Xcode. Repeat with `-c release` to exercise the optimized build. The tests use simulated key events, permissions, pointer input, speech and translation responses. Vision reads generated English and Traditional Chinese controls. No screen capture or Accessibility permission is needed.
+
+Vision work runs serially in a separate Swift actor. A text selection can still take priority during an expensive first model load. An in-progress native request can finish locally after cancellation. Its output is discarded before use.
 
 To try the SwiftUI controls with isolated preferences and export synthetic previews, run the following in a graphical macOS session. Each run needs a new, private directory. The test sends events only to its own test window.
 

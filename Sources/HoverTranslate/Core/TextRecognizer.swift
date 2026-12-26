@@ -2,9 +2,10 @@ import Foundation
 import Vision
 import CoreGraphics
 
-/// Keep Vision's synchronous work off the main actor.
-final class TextRecognizer {
-    struct RecognizedWord {
+/// Serialize Vision work off the main actor. Cancellation discards an active
+/// result before it leaves this actor, without sharing mutable Vision requests.
+actor TextRecognizer {
+    struct RecognizedWord: Sendable {
         let word: String
         let confidence: Float
         let boundingBox: CGRect
@@ -18,7 +19,7 @@ final class TextRecognizer {
         text.split(whereSeparator: \.isWhitespace).map { $0.startIndex..<$0.endIndex }
     }
 
-    func recognizeWords(in image: CGImage) async throws -> [RecognizedWord] {
+    func recognizeWords(in image: CGImage) throws -> [RecognizedWord] {
         try Task.checkCancellation()
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
