@@ -3,6 +3,7 @@ import SwiftUI
 
 /// A floating, non-activating panel that displays translation results near the cursor
 class OverlayPanel: NSPanel {
+    private var shouldShowOverlay = false
     private var contentHostingView: NSHostingView<OverlayContentView>?
     private var contentViewModel = OverlayContentViewModel()
     
@@ -70,7 +71,9 @@ class OverlayPanel: NSPanel {
         let panelFrame = NSRect(x: panelX, y: panelY, width: panelWidth, height: panelHeight)
         self.setFrame(panelFrame, display: true)
         
-        if !self.isVisible {
+        let needsFadeIn = !isVisible || !shouldShowOverlay
+        shouldShowOverlay = true
+        if needsFadeIn {
             self.alphaValue = 0
             self.orderFrontRegardless()
             NSAnimationContext.runAnimationGroup { context in
@@ -82,12 +85,13 @@ class OverlayPanel: NSPanel {
     
     /// Hide the overlay
     func hideOverlay() {
-        guard self.isVisible else { return }
+        guard isVisible, shouldShowOverlay else { return }
+        shouldShowOverlay = false
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = WWT.leaveDuration
             self.animator().alphaValue = 0
         }, completionHandler: {
-            self.orderOut(nil)
+            if !self.shouldShowOverlay { self.orderOut(nil) }
         })
     }
 }

@@ -3,318 +3,228 @@ import AppKit
 import AVFoundation
 import Combine
 
-/// Result of a translation operation
 struct TranslationResult {
     let originalText: String
     let translatedText: String
     let isLoading: Bool
 }
 
-/// Coordinates the entire translation pipeline
 @MainActor
-class TranslationCoordinator: ObservableObject {
-    // MARK: - Published state
-    @Published var isEnabled: Bool = true {
-        didSet { UserDefaults.standard.set(isEnabled, forKey: "isEnabled") }
+final class TranslationCoordinator: ObservableObject {
+    struct HoverWord {
+        let text: String
+        let bounds: CGRect
     }
-    @Published var isActive: Bool = false
-    @Published var targetLanguageCode: String = "zh-Hant" {
+
+    private struct Reading {
+        let text: String
+        let at: CGPoint
+        // A selection stays visible until the selection changes. A hover is
+        // tied to its actual word, even when both contain identical text.
+        let wordBounds: CGRect?
+    }
+
+    @Published var isEnabled: Bool {
         didSet {
-            UserDefaults.standard.set(targetLanguageCode, forKey: "targetLanguage")
-            translationService.setTargetLanguage(code: targetLanguageCode)
+            guard isEnabled != oldValue else { return }
+            defaults.set(isEnabled, forKey: "isEnabled")
+            if isEnabled { activate() } else { deactivate() }
         }
     }
-    
-    // MARK: - Callbacks
+    @Published private(set) var isActive = false
+    @Published var targetLanguageCode: String {
+        didSet {
+            guard targetLanguageCode != oldValue else { return }
+            defaults.set(targetLanguageCode, forKey: "targetLanguage")
+            translationService.setTargetLanguage(code: targetLanguageCode)
+            if isActive, let reading { translate(reading) }
+        }
+    }
+
     var onShowOverlay: ((CGPoint, TranslationResult) -> Void)?
     var onHideOverlay: (() -> Void)?
-    
-    // MARK: - Core components
-    private let mouseTracker = MouseTracker()
-    let screenCapture = ScreenCapture()
-    private let textRecognizer = TextRecognizer()
-    let translationService = TranslationService()
-    private let hotkeyManager = HotkeyManager()
+
+    private let defaults: UserDefaults
+    private let screenCapture = ScreenCapture()
     private let selectionDetector = SelectionDetector()
-    
-    // MARK: - TTS
-    private let speechSynth = AVSpeechSynthesizer()
+    private let hotkeyManager = HotkeyManager()
+    private let translationService: TranslationService
+    private let selectedText: () async -> String?
+    private let wordAt: (CGPoint) async throws -> HoverWord?
+    private let mouseLocation: () -> CGPoint
+    private var speechSynth: AVSpeechSynthesizer?
     private var isOptionHeld = false
-    private var lastSpokenText: String = ""
-    
-    // MARK: - Internal state
+    private var lastSpokenText = ""
+
     private var pollTimer: Timer?
-    private var lastRecognizedText: String = ""
-    private var isProcessing = false
-    private var lastCaptureLocation: CGPoint = .zero
-    private var currentWordScreenRect: CGRect = .zero
-    private var isShowingTranslation = false
-    
-    // MARK: - Configuration
+    private var captureTask: Task<Void, Never>?
+    private var translationTask: Task<Void, Never>?
+    private var reading: Reading?
+    private var lastCaptureLocation: CGPoint?
+
     var pollInterval: TimeInterval = 0.2
-    var minMouseMovement: CGFloat = 15.0
-    var wordLeaveMargin: CGFloat = 8.0
-    
-    init() {
-        if let savedLang = UserDefaults.standard.string(forKey: "targetLanguage") {
-            targetLanguageCode = savedLang
-            translationService.setTargetLanguage(code: savedLang)
+    private let minMouseMovement: CGFloat = 15
+    private let wordLeaveMargin: CGFloat = 8
+
+    init(
+        defaults: UserDefaults = .standard,
+        service: TranslationService? = nil,
+        selectedText: (() async -> String?)? = nil,
+        wordAt: ((CGPoint) async throws -> HoverWord?)? = nil,
+        mouseLocation: (() -> CGPoint)? = nil
+    ) {
+        self.defaults = defaults
+        translationService = service ?? TranslationService()
+        self.selectedText = selectedText ?? { [selectionDetector] in
+            await selectionDetector.getSelectedText()
         }
-        isEnabled = UserDefaults.standard.object(forKey: "isEnabled") as? Bool ?? true
+        self.wordAt = wordAt ?? { [screenCapture, recognizer = TextRecognizer()] point in
+            guard let capture = try await screenCapture.capture(around: point) else { return nil }
+            let words = try await recognizer.recognizeWords(in: capture.image)
+            guard let closest = capture.region.closestWord(in: words) else { return nil }
+            return HoverWord(text: closest.word, bounds: capture.region.globalRect(closest.boundingBox))
+        }
+        self.mouseLocation = mouseLocation ?? { [tracker = MouseTracker()] in tracker.currentLocation }
+        targetLanguageCode = defaults.string(forKey: "targetLanguage") ?? "zh-Hant"
+        isEnabled = defaults.object(forKey: "isEnabled") as? Bool ?? true
+        translationService.setTargetLanguage(code: targetLanguageCode)
     }
-    
-    // MARK: - Lifecycle
-    
+
     func start() {
-        mouseTracker.start()
-        
-        if !screenCapture.checkPermission() {
-            print("⚠️ Screen recording permission not granted!")
-            screenCapture.requestPermission()
-        } else {
-            print("✅ Screen recording permission granted")
-        }
-        
-        // Check accessibility permission for selected text
-        if !selectionDetector.checkPermission() {
-            print("⚠️ Accessibility permission not granted — selected text detection won't work")
-            print("   → System Settings → Privacy & Security → Accessibility")
-            selectionDetector.requestPermission()
-        } else {
-            print("✅ Accessibility permission granted")
-        }
-        
-        // Option key = speak text
+        if !screenCapture.checkPermission() { screenCapture.requestPermission() }
+        if !selectionDetector.checkPermission() { selectionDetector.requestPermission() }
+
         hotkeyManager.onOptionKeyDown = { [weak self] in
-            guard let self = self, self.isActive else { return }
+            guard let self, self.isActive else { return }
             self.isOptionHeld = true
             self.lastSpokenText = ""
-            // Check for selected text first, then OCR
-            Task { await self.performCapture(speakResult: true) }
+            self.requestCapture(force: true)
         }
         hotkeyManager.onOptionKeyUp = { [weak self] in
             self?.isOptionHeld = false
-            self?.speechSynth.stopSpeaking(at: .immediate)
+            self?.speechSynth?.stopSpeaking(at: .immediate)
         }
-        
-        // ⌘⌥T = toggle translation
-        hotkeyManager.onToggle = { [weak self] in
-            self?.toggle()
-        }
-        
+        hotkeyManager.onToggle = { [weak self] in self?.toggle() }
         hotkeyManager.startListening()
     }
-    
+
     func stop() {
         deactivate()
         hotkeyManager.stopListening()
-        mouseTracker.stop()
     }
-    
-    // MARK: - Toggle
-    
+
     func toggle() {
-        if isActive { deactivate() } else { activate() }
+        if !isEnabled { isEnabled = true }
+        else if isActive { deactivate() }
+        else { activate() }
     }
-    
+
     func activate() {
-        guard isEnabled else { return }
+        guard isEnabled, !isActive else { return }
         isActive = true
-        lastRecognizedText = ""
-        lastCaptureLocation = .zero
-        currentWordScreenRect = .zero
-        isShowingTranslation = false
-        print("▶️ Translation ON (⌘⌥T to toggle)")
-        
-        Task { await performCapture() }
-        pollTimer?.invalidate()
+        requestCapture()
         pollTimer = Timer.scheduledTimer(withTimeInterval: pollInterval, repeats: true) { [weak self] _ in
-            Task { await self?.checkMouseAndCapture() }
+            Task { @MainActor in self?.requestCapture() }
         }
     }
-    
+
     func deactivate() {
+        isActive = false
         pollTimer?.invalidate()
         pollTimer = nil
-        lastRecognizedText = ""
-        isActive = false
-        isShowingTranslation = false
-        currentWordScreenRect = .zero
-        onHideOverlay?()
-        speechSynth.stopSpeaking(at: .immediate)
-        print("⏸️ Translation OFF")
+        captureTask?.cancel()
+        captureTask = nil
+        clearReading()
+        translationService.clearCache()
+        isOptionHeld = false
+        lastSpokenText = ""
+        speechSynth?.stopSpeaking(at: .immediate)
     }
-    
-    // MARK: - Mouse check + auto-hide
-    
-    private func checkMouseAndCapture() async {
-        guard isActive else { return }
-        let mouseLocation = await MainActor.run { mouseTracker.currentLocation }
-        
-        if isShowingTranslation && currentWordScreenRect != .zero {
-            let expandedRect = currentWordScreenRect.insetBy(dx: -wordLeaveMargin, dy: -wordLeaveMargin)
-            if !expandedRect.contains(mouseLocation) {
-                await MainActor.run {
-                    onHideOverlay?()
-                    isShowingTranslation = false
-                    currentWordScreenRect = .zero
-                    lastRecognizedText = ""
-                    lastCaptureLocation = .zero
-                }
-                await performCapture()
-                return
-            } else {
-                return
-            }
+
+    private func clearReading() {
+        translationTask?.cancel()
+        translationTask = nil
+        lastCaptureLocation = nil
+        if reading != nil { onHideOverlay?() }
+        reading = nil
+    }
+
+    // A slow translation must not block the next selection or pointer update.
+    func requestCapture(force: Bool = false) {
+        guard isActive, captureTask == nil else { return }
+        captureTask = Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            await self.capture(force: force)
+            if !Task.isCancelled { self.captureTask = nil }
         }
-        await performCapture()
     }
-    
-    // MARK: - TTS
-    
-    private func speak(_ text: String) {
-        guard !text.isEmpty, text != lastSpokenText else { return }
-        lastSpokenText = text
-        speechSynth.stopSpeaking(at: .immediate)
-        let utterance = AVSpeechUtterance(string: text)
-        utterance.rate = AVSpeechUtteranceDefaultSpeechRate
-        utterance.volume = 1.0
-        if let lang = NSLinguisticTagger.dominantLanguage(for: text) {
-            utterance.voice = AVSpeechSynthesisVoice(language: lang)
-        }
-        speechSynth.speak(utterance)
-        print("🔊 \"\(text)\"")
-    }
-    
-    // MARK: - Capture pipeline
-    
-    private func performCapture(speakResult: Bool = false) async {
-        guard isActive, !isProcessing else { return }
-        isProcessing = true
-        
-        let mouseLocation = await MainActor.run { mouseTracker.currentLocation }
-        
-        // *** Priority 1: Check for selected text (for phrasal verbs / sentences) ***
-        if let selectedText = await selectionDetector.getSelectedText(), selectedText.count >= 2 {
-            // Has selected text — translate the entire selection
-            if speakResult || isOptionHeld {
-                speak(selectedText)
+
+    private func capture(force: Bool) async {
+        let selection = await selectedText()?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isActive, !Task.isCancelled else { return }
+        let point = mouseLocation()
+        if let selection, selection.count >= 2 {
+            if reading?.wordBounds != nil || reading?.text != selection {
+                translate(Reading(text: selection, at: point, wordBounds: nil))
             }
-            
-            if selectedText != lastRecognizedText {
-                lastRecognizedText = selectedText
-                print("📋 Selected: \"\(selectedText)\"")
-                
-                await MainActor.run {
-                    isShowingTranslation = true
-                    currentWordScreenRect = .zero  // Don't auto-hide for selections
-                    onShowOverlay?(mouseLocation, TranslationResult(
-                        originalText: selectedText,
-                        translatedText: "翻譯中...",
-                        isLoading: true
-                    ))
-                }
-                
-                do {
-                    let translated = try await translationService.translate(selectedText)
-                    print("✅ \"\(selectedText)\" → \"\(translated)\"")
-                    await MainActor.run {
-                        guard isActive else { return }
-                        onShowOverlay?(mouseLocation, TranslationResult(
-                            originalText: selectedText,
-                            translatedText: translated,
-                            isLoading: false
-                        ))
-                    }
-                } catch {
-                    print("⚠️ Translation error: \(error)")
-                    await MainActor.run {
-                        onShowOverlay?(mouseLocation, TranslationResult(
-                            originalText: selectedText,
-                            translatedText: "⚠️ \(error.localizedDescription)",
-                            isLoading: false
-                        ))
-                    }
-                }
-            }
-            isProcessing = false
+            speakIfRequested(selection)
             return
         }
-        
-        // *** Priority 2: OCR single word under cursor ***
-        if !speakResult {
-            let distance = hypot(mouseLocation.x - lastCaptureLocation.x, mouseLocation.y - lastCaptureLocation.y)
-            if lastCaptureLocation != .zero && distance < minMouseMovement {
-                isProcessing = false
+
+        if let reading {
+            if let bounds = reading.wordBounds, isNear(point, bounds) {
+                speakIfRequested(reading.text)
                 return
             }
+            clearReading()
         }
-        lastCaptureLocation = mouseLocation
-        
-        do {
-            guard let capture = try await screenCapture.capture(around: mouseLocation) else {
-                isProcessing = false
-                return
-            }
-            let words = try await textRecognizer.recognizeWords(in: capture.image)
-            guard let closest = capture.region.closestWord(in: words) else {
-                isProcessing = false
-                return
-            }
+        if !force, let last = lastCaptureLocation,
+           hypot(point.x - last.x, point.y - last.y) < minMouseMovement { return }
+        lastCaptureLocation = point
 
-            let recognizedText = closest.word.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !recognizedText.isEmpty, recognizedText.count >= 2 else {
-                isProcessing = false
-                return
-            }
-            
-            if speakResult || isOptionHeld { speak(recognizedText) }
-            
-            if recognizedText == lastRecognizedText {
-                isProcessing = false
-                return
-            }
-            
-            lastRecognizedText = recognizedText
-            
-            currentWordScreenRect = capture.region.globalRect(closest.boundingBox)
+        guard let word = try? await wordAt(point), isActive, !Task.isCancelled,
+              word.text.count >= 2, isNear(point, word.bounds),
+              isNear(mouseLocation(), word.bounds) else { return }
+        translate(Reading(text: word.text, at: point, wordBounds: word.bounds))
+        speakIfRequested(word.text)
+    }
 
-            print("🔍 \"\(recognizedText)\"")
-            
-            await MainActor.run {
-                isShowingTranslation = true
-                onShowOverlay?(mouseLocation, TranslationResult(
-                    originalText: recognizedText,
-                    translatedText: "翻譯中...",
-                    isLoading: true
-                ))
-            }
-            
+    private func isNear(_ point: CGPoint, _ bounds: CGRect) -> Bool {
+        bounds.insetBy(dx: -wordLeaveMargin, dy: -wordLeaveMargin).contains(point)
+    }
+
+    private func translate(_ next: Reading) {
+        translationTask?.cancel()
+        reading = next
+        onShowOverlay?(next.at, TranslationResult(
+            originalText: next.text, translatedText: "翻譯中...", isLoading: true
+        ))
+        translationTask = Task { [weak self, translationService] in
+            guard !Task.isCancelled else { return }
+            let output: String
             do {
-                let translated = try await translationService.translate(recognizedText)
-                print("✅ \"\(recognizedText)\" → \"\(translated)\"")
-                await MainActor.run {
-                    guard isActive else { return }
-                    onShowOverlay?(mouseLocation, TranslationResult(
-                        originalText: recognizedText,
-                        translatedText: translated,
-                        isLoading: false
-                    ))
-                }
+                output = try await translationService.translate(next.text)
+            } catch is CancellationError {
+                return
             } catch {
-                print("⚠️ Translation error: \(error)")
-                await MainActor.run {
-                    onShowOverlay?(mouseLocation, TranslationResult(
-                        originalText: recognizedText,
-                        translatedText: "⚠️ \(error.localizedDescription)",
-                        isLoading: false
-                    ))
-                }
+                output = "⚠️ \(error.localizedDescription)"
             }
-        } catch {
-            print("⚠️ Pipeline error: \(error)")
+            guard let self, self.isActive, !Task.isCancelled else { return }
+            self.onShowOverlay?(next.at, TranslationResult(
+                originalText: next.text, translatedText: output, isLoading: false
+            ))
         }
-        
-        isProcessing = false
+    }
+
+    private func speakIfRequested(_ text: String) {
+        guard isOptionHeld, !text.isEmpty, text != lastSpokenText else { return }
+        lastSpokenText = text
+        if speechSynth == nil { speechSynth = AVSpeechSynthesizer() }
+        speechSynth?.stopSpeaking(at: .immediate)
+        let utterance = AVSpeechUtterance(string: text)
+        if let language = NSLinguisticTagger.dominantLanguage(for: text) {
+            utterance.voice = AVSpeechSynthesisVoice(language: language)
+        }
+        speechSynth?.speak(utterance)
     }
 }

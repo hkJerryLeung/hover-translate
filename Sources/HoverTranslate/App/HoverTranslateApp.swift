@@ -11,18 +11,8 @@ struct HoverTranslateApp: App {
                 .environmentObject(appDelegate.translationCoordinator)
         }
         
-        MenuBarExtra(
-            isInserted: Binding(
-                get: { appDelegate.translationCoordinator.isActive },
-                set: { newValue in
-                    if newValue {
-                        appDelegate.translationCoordinator.activate()
-                    } else {
-                        appDelegate.translationCoordinator.deactivate()
-                    }
-                }
-            )
-        ) {
+        // Pausing translation must leave Settings and the resume action reachable.
+        MenuBarExtra {
             MenuBarView()
                 .environmentObject(appDelegate.translationCoordinator)
         } label: {

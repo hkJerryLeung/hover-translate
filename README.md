@@ -47,6 +47,14 @@ To work its magic, HoverTranslate requires certain system permissions on its fir
 5. **Speech/Pronunciation**: Hold `Option (⌥)` while hovering over or selecting text to hear it spoken aloud.
 6. **Toggle On/Off**: Use the global shortcut `Command + Option + T` (`⌘⌥T`) to quickly disable the translator when you are gaming or doing focused work.
 
+## Translation and privacy
+
+The app uses Accessibility to read a selection and Vision to recognize a word near the pointer. Screenshots stay on the Mac. While translation is active, the selected text or recognized word is sent to Google Translate over HTTPS. Avoid enabling translation over sensitive material. Changing the target language translates the current text again. Pausing cancels pending requests, hides the overlay and clears the in-memory translation cache. It cannot recall requests that already reached the service.
+
+## Testing
+
+Run `swift test -Xswiftc -warnings-as-errors` from a Mac with full Xcode. The tests exercise the request format, language changes, cancellation, multi-display coordinates and repeated words. Vision runs on generated text. The tests use fake translation responses and do not need screen capture or Accessibility permissions.
+
 ## 🛠️ Architecture / Technologies
 
 - **SwiftUI**: Modern, declarative UI framework for the menu bar and overlay panels.

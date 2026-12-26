@@ -29,13 +29,14 @@ class HotkeyManager {
             self?.handleKeyDown(event)
         }
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            self?.handleKeyDown(event)
-            return event
+            // Do not route the same shortcut to the SwiftUI menu a second time.
+            self?.handleKeyDown(event) == true ? nil : event
         }
     }
     
     private func handleFlags(_ event: NSEvent) {
         let optionPressed = event.modifierFlags.contains(.option)
+            && event.modifierFlags.intersection([.command, .control]).isEmpty
         if optionPressed && !isOptionHeld {
             isOptionHeld = true
             onOptionKeyDown?()
@@ -45,11 +46,12 @@ class HotkeyManager {
         }
     }
     
-    private func handleKeyDown(_ event: NSEvent) {
-        // ⌘⌥T (keyCode 17 = T)
-        if event.modifierFlags.contains([.command, .option]) && event.keyCode == 17 {
-            onToggle?()
-        }
+    @discardableResult
+    private func handleKeyDown(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .option, .shift, .control])
+        guard modifiers == [.command, .option], event.keyCode == 17 else { return false }
+        if !event.isARepeat { onToggle?() }
+        return true
     }
     
     func stopListening() {

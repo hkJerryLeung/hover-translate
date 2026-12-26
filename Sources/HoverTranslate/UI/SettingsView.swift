@@ -148,12 +148,12 @@ struct SettingsView: View {
                     // Status indicator
                     ZStack {
                         Circle()
-                            .fill(coordinator.isEnabled
+                            .fill(coordinator.isActive
                                 ? Color.wwtAccent.opacity(0.3)
                                 : Color.white.opacity(0.05))
                             .frame(width: 28, height: 28)
                         Circle()
-                            .fill(coordinator.isEnabled
+                            .fill(coordinator.isActive
                                 ? Color.wwtAccent
                                 : Color.white.opacity(0.2))
                             .frame(width: 8, height: 8)
@@ -163,7 +163,7 @@ struct SettingsView: View {
                         Text("HoverTranslate")
                             .font(.system(size: 13, weight: .medium))
                             .foregroundColor(.wwtTextPrimary)
-                        Text(coordinator.isEnabled ? "運作中" : "已停用")
+                        Text(coordinator.isActive ? "運作中" : (coordinator.isEnabled ? "已暫停" : "已停用"))
                             .font(.system(size: 11))
                             .foregroundColor(.wwtTextTertiary)
                     }

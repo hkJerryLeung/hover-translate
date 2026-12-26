@@ -1,45 +1,31 @@
 import AppKit
 
-/// Detects selected text in the frontmost application using Accessibility API
-class SelectionDetector {
-    
-    /// Get the currently selected text from the focused UI element
-    /// Requires Accessibility permission
+/// Reads the frontmost selection off the main actor.
+final class SelectionDetector {
     func getSelectedText() async -> String? {
-        let systemElement = AXUIElementCreateSystemWide()
-        
-        // Get the focused application
-        var focusedApp: AnyObject?
-        guard AXUIElementCopyAttributeValue(systemElement, kAXFocusedApplicationAttribute as CFString, &focusedApp) == .success else {
+        guard AXIsProcessTrusted(), !Task.isCancelled else { return nil }
+        let system = AXUIElementCreateSystemWide()
+        guard let app = element(system, kAXFocusedApplicationAttribute),
+              let focused = element(app, kAXFocusedUIElementAttribute),
+              !Task.isCancelled else { return nil }
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(focused, kAXSelectedTextAttribute as CFString, &value) == .success else {
             return nil
         }
-        
-        // Get the focused UI element
-        var focusedElement: AnyObject?
-        guard AXUIElementCopyAttributeValue(focusedApp as! AXUIElement, kAXFocusedUIElementAttribute as CFString, &focusedElement) == .success else {
-            return nil
-        }
-        
-        // Get the selected text
-        var selectedText: AnyObject?
-        guard AXUIElementCopyAttributeValue(focusedElement as! AXUIElement, kAXSelectedTextAttribute as CFString, &selectedText) == .success else {
-            return nil
-        }
-        
-        let text = selectedText as? String
-        if let t = text, !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return t.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return nil
+        return value as? String
     }
-    
-    /// Check if Accessibility permission is granted
+
+    private func element(_ parent: AXUIElement, _ attribute: String) -> AXUIElement? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(parent, attribute as CFString, &value) == .success,
+              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
+    }
+
     func checkPermission() -> Bool {
-        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue(): false] as CFDictionary
-        return AXIsProcessTrustedWithOptions(options)
+        AXIsProcessTrusted()
     }
-    
-    /// Request Accessibility permission
+
     func requestPermission() {
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary
         AXIsProcessTrustedWithOptions(options)
