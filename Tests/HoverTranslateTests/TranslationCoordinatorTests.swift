@@ -479,4 +479,137 @@ final class TranslationCoordinatorTests: XCTestCase {
         await waitUntil { returned }
         try await Task.sleep(for: .milliseconds(30))
     }
+
+    func testPronunciationStopsOnReleasePauseAndProtectedSelection() async throws {
+        var calls: [String] = []
+        var selection: Selection = .text("first")
+        var reads = 0
+        let service = TranslationService { self.reply($0, "done") }
+        let input = CaptureInput(
+            selection: { reads += 1; return selection },
+            wordAt: { _, _ in XCTFail("Unexpected OCR"); return nil },
+            mouseLocation: { .zero }
+        )
+        let speech = Pronunciation(speak: { calls.append($0) }, stop: { calls.append("stop") })
+        let coordinator = TranslationCoordinator(
+            defaults: try makeDefaults(), service: service, input: input, pronunciation: speech
+        )
+        coordinator.capturePreferences.interval = 1
+        coordinator.beginPronunciation()
+        XCTAssertTrue(calls.isEmpty)
+        coordinator.activate()
+        defer { coordinator.deactivate() }
+        await waitUntil { reads == 1 }
+        coordinator.beginPronunciation()
+        coordinator.beginPronunciation()
+        await waitUntil { calls == ["first"] }
+        coordinator.requestCapture()
+        await waitUntil { reads == 3 }
+        XCTAssertEqual(calls, ["first"])
+        selection = .text("second")
+        coordinator.requestCapture()
+        await waitUntil { calls.count == 3 }
+        XCTAssertEqual(calls, ["first", "stop", "second"])
+        coordinator.endPronunciation()
+        XCTAssertEqual(calls.last, "stop")
+        coordinator.beginPronunciation()
+        await waitUntil { calls.count == 5 }
+        selection = .protected
+        coordinator.requestCapture()
+        await waitUntil { calls.count == 6 }
+        selection = .text("third")
+        coordinator.requestCapture()
+        await waitUntil { reads == 7 }
+        XCTAssertEqual(calls, ["first", "stop", "second", "stop", "second", "stop"])
+        coordinator.beginPronunciation()
+        await waitUntil { calls.count == 7 }
+        coordinator.deactivate()
+        XCTAssertEqual(calls.suffix(2), ["third", "stop"])
+    }
+
+    func testHoldingOptionDuringPendingEmptyCaptureRetriesOnlyWhileHeld() async throws {
+        for release in [true, false] {
+            var pending: CheckedContinuation<Void, Never>?
+            var calls: [String] = []
+            var visits = 0
+            let service = TranslationService { self.reply($0, "translated") }
+            let input = CaptureInput(
+                selection: { .empty },
+                wordAt: { _, _ in
+                    visits += 1
+                    if visits == 1 {
+                        await withCheckedContinuation { pending = $0 }
+                        return nil
+                    }
+                    return .init(text: "focus", bounds: CGRect(x: 0, y: 0, width: 90, height: 30))
+                },
+                mouseLocation: { .zero }
+            )
+            let coordinator = TranslationCoordinator(
+                defaults: try makeDefaults(), service: service, input: input,
+                pronunciation: Pronunciation(speak: { calls.append($0) }, stop: { calls.append("stop") })
+            )
+            coordinator.capturePreferences.interval = 1
+            coordinator.activate()
+            defer { coordinator.deactivate() }
+            await waitUntil { pending != nil }
+            coordinator.beginPronunciation()
+            if release { coordinator.endPronunciation() }
+            try XCTUnwrap(pending).resume()
+            if !release { await waitUntil { calls == ["focus"] } }
+            try await Task.sleep(for: .milliseconds(30))
+            XCTAssertEqual(visits, release ? 1 : 2)
+            XCTAssertEqual(calls, release ? [] : ["focus"])
+        }
+    }
+
+    func testScrollBurstAndAppSwitchRefreshOnceWithoutPointerMovement() async throws {
+        var captures = 0
+        var resets = 0
+        var hides = 0
+        var results: [String] = []
+        let service = TranslationService { self.reply($0, "done") }
+        let input = CaptureInput(
+            selection: { .empty },
+            wordAt: { _, _ in
+                captures += 1
+                return .init(text: "word \(captures)", bounds: CGRect(x: 0, y: 0, width: 200, height: 24))
+            },
+            mouseLocation: { CGPoint(x: 40, y: 10) },
+            resetContent: { resets += 1 }
+        )
+        let coordinator = TranslationCoordinator(defaults: try makeDefaults(), service: service, input: input)
+        coordinator.capturePreferences.interval = 1
+        coordinator.onShowOverlay = { _, result in
+            XCTAssertFalse(result.isSelection)
+            if !result.isLoading { results.append(result.originalText) }
+        }
+        coordinator.onHideOverlay = { hides += 1 }
+        coordinator.activate()
+        defer { coordinator.deactivate() }
+        await waitUntil { results.count == 1 }
+        for _ in 0..<200 {
+            coordinator.inputChanged(.scroll)
+            coordinator.requestCapture()
+        }
+        XCTAssertEqual(hides, 1)
+        XCTAssertEqual(captures, 1)
+        XCTAssertEqual(resets, 0)
+        try await Task.sleep(for: .milliseconds(180))
+        coordinator.requestCapture()
+        await waitUntil { results.count == 2 }
+        coordinator.inputChanged(.displayOrApp)
+        XCTAssertEqual(resets, 1)
+        XCTAssertEqual(hides, 2)
+        try await Task.sleep(for: .milliseconds(180))
+        coordinator.requestCapture()
+        await waitUntil { results.count == 3 }
+        XCTAssertEqual(captures, 3)
+        XCTAssertEqual(results, ["word 1", "word 2", "word 3"])
+        coordinator.deactivate()
+        coordinator.inputChanged(.scroll)
+        coordinator.requestCapture()
+        await Task.yield()
+        XCTAssertEqual(captures, 3)
+    }
 }

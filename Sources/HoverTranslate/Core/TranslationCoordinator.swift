@@ -1,6 +1,5 @@
 import Foundation
 import AppKit
-import AVFoundation
 import Combine
 
 struct TranslationResult {
@@ -63,7 +62,8 @@ final class TranslationCoordinator: ObservableObject {
     var interactingWithOverlay: () -> Bool = { false }
     private let hotkeyManager = HotkeyManager()
     private let translationService: TranslationService
-    private var speechSynth: AVSpeechSynthesizer?
+    private let pronunciation: Pronunciation
+    private var quietUntil: ContinuousClock.Instant?
     private var isOptionHeld = false
     private var lastSpokenText = ""
 
@@ -80,28 +80,24 @@ final class TranslationCoordinator: ObservableObject {
     init(
         defaults: UserDefaults = .standard,
         service: TranslationService? = nil,
-        input: CaptureInput? = nil
+        input: CaptureInput? = nil,
+        pronunciation: Pronunciation? = nil
     ) {
         self.defaults = defaults
         capturePreferences = CapturePreferences(defaults: defaults)
         translationService = service ?? TranslationService()
         self.input = input ?? .live()
+        self.pronunciation = pronunciation ?? .live()
         targetLanguageCode = defaults.string(forKey: "targetLanguage") ?? "zh-Hant"
         isEnabled = defaults.object(forKey: "isEnabled") as? Bool ?? true
         translationService.setTargetLanguage(code: targetLanguageCode)
     }
 
     func start() {
-        hotkeyManager.onOptionKeyDown = { [weak self] in
-            guard let self, self.isActive else { return }
-            self.isOptionHeld = true
-            self.lastSpokenText = ""
-            self.requestCapture(force: true)
-        }
-        hotkeyManager.onOptionKeyUp = { [weak self] in
-            self?.isOptionHeld = false
-            self?.speechSynth?.stopSpeaking(at: .immediate)
-        }
+        hotkeyManager.onOptionKeyDown = { [weak self] in self?.beginPronunciation() }
+        hotkeyManager.onOptionKeyUp = { [weak self] in self?.endPronunciation() }
+        hotkeyManager.onScroll = { [weak self] in self?.inputChanged(.scroll) }
+        hotkeyManager.onClick = { [weak self] in self?.inputChanged(.click) }
         hotkeyManager.onToggle = { [weak self] in self?.toggle() }
         hotkeyManager.startListening()
     }
@@ -144,7 +140,27 @@ final class TranslationCoordinator: ObservableObject {
         input.resetContent()
         clearReading()
         translationService.clearCache()
-        isOptionHeld = false
+        quietUntil = nil
+        hotkeyManager.cancelPronunciation()
+        endPronunciation()
+    }
+
+    enum InputChange { case scroll, click, displayOrApp }
+
+    func inputChanged(_ change: InputChange) {
+        guard isActive else { return }
+        // Let a selected passage stay readable while scrolling, but refresh a
+        // hover after the text underneath a stationary pointer has changed.
+        if change == .scroll, let reading, reading.wordBounds == nil { return }
+        if change == .displayOrApp {
+            input.resetContent()
+            hotkeyManager.cancelPronunciation()
+            endPronunciation()
+        }
+        cancelCapture()
+        clearReading()
+        // Reuse the existing timer. A scroll burst does not create a task per event.
+        quietUntil = .now + .milliseconds(160)
     }
 
     private func cancelCapture() {
@@ -155,10 +171,7 @@ final class TranslationCoordinator: ObservableObject {
     }
 
     private func clearReading() {
-        if !lastSpokenText.isEmpty {
-            lastSpokenText = ""
-            speechSynth?.stopSpeaking(at: .immediate)
-        }
+        stopSpeaking()
         translationTask?.cancel()
         translationTask = nil
         lastCaptureLocation = nil
@@ -173,6 +186,7 @@ final class TranslationCoordinator: ObservableObject {
         if input.secureInput() || (input.dragging() && !interactingWithOverlay()) {
             cancelCapture()
             clearReading()
+            endPronunciation()
             return false
         }
         return true
@@ -180,6 +194,7 @@ final class TranslationCoordinator: ObservableObject {
 
     func requestCapture(force: Bool = false) {
         guard inputReady() else { return }
+        if let quietUntil, ContinuousClock.now < quietUntil { return }
         guard captureTask == nil else {
             if force { forcePending = true }
             return
@@ -201,6 +216,7 @@ final class TranslationCoordinator: ObservableObject {
         guard inputReady() else { return true }
         switch selection {
         case .protected:
+            endPronunciation()
             clearReading()
             return true
         case .text(let text):
@@ -263,15 +279,28 @@ final class TranslationCoordinator: ObservableObject {
         }
     }
 
+    func beginPronunciation() {
+        guard inputReady(), !isOptionHeld else { return }
+        isOptionHeld = true
+        requestCapture(force: true)
+    }
+
+    func endPronunciation() {
+        isOptionHeld = false
+        forcePending = false
+        stopSpeaking()
+    }
+
+    private func stopSpeaking() {
+        guard !lastSpokenText.isEmpty else { return }
+        lastSpokenText = ""
+        pronunciation.stop()
+    }
+
     private func speakIfRequested(_ text: String) {
         guard isOptionHeld, !text.isEmpty, text != lastSpokenText else { return }
+        stopSpeaking()
         lastSpokenText = text
-        if speechSynth == nil { speechSynth = AVSpeechSynthesizer() }
-        speechSynth?.stopSpeaking(at: .immediate)
-        let utterance = AVSpeechUtterance(string: text)
-        if let language = NSLinguisticTagger.dominantLanguage(for: text) {
-            utterance.voice = AVSpeechSynthesisVoice(language: language)
-        }
-        speechSynth?.speak(utterance)
+        pronunciation.speak(text)
     }
 }

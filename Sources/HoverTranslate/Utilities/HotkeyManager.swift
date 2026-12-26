@@ -1,66 +1,91 @@
 import AppKit
 
-/// Manages hotkeys: Option for TTS, ⌘⌥T for toggle
-class HotkeyManager {
-    /// Called when Option key is pressed/released
+/// Only a deliberate hold of Option by itself starts speech. No typed characters
+/// are read or stored. AppKit dispatches local and global monitors on the main thread.
+final class HotkeyManager {
     var onOptionKeyDown: (() -> Void)?
     var onOptionKeyUp: (() -> Void)?
-    /// Called when ⌘⌥T is pressed
     var onToggle: (() -> Void)?
-    
-    private var globalFlagsMonitor: Any?
-    private var localFlagsMonitor: Any?
-    private var globalKeyMonitor: Any?
-    private var localKeyMonitor: Any?
-    private var isOptionHeld = false
-    
+    var onScroll: (() -> Void)?
+    var onClick: (() -> Void)?
+
+    private var globalMonitor: Any?
+    private var localMonitor: Any?
+    private enum OptionState { case idle, pending, speaking, chord }
+    private var option: OptionState = .idle
+    private var pending: Task<Void, Never>?
+
     func startListening() {
-        // Option key detection (flags)
-        globalFlagsMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
-            self?.handleFlags(event)
+        guard globalMonitor == nil, localMonitor == nil else { return }
+        let mask: NSEvent.EventTypeMask = [.flagsChanged, .keyDown, .leftMouseDown, .scrollWheel]
+        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
+            _ = self?.handle(event)
         }
-        localFlagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
-            self?.handleFlags(event)
-            return event
-        }
-        
-        // ⌘⌥T shortcut detection (keyDown)
-        globalKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            self?.handleKeyDown(event)
-        }
-        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            // Do not route the same shortcut to the SwiftUI menu a second time.
-            self?.handleKeyDown(event) == true ? nil : event
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+            // Scrolling or selecting inside the translation must leave the source intact.
+            if (event.type == .scrollWheel || event.type == .leftMouseDown) && event.window is OverlayPanel {
+                return event
+            }
+            // Avoid routing the shortcut to the SwiftUI menu a second time.
+            return self?.handle(event) == true ? nil : event
         }
     }
-    
-    private func handleFlags(_ event: NSEvent) {
-        let optionPressed = event.modifierFlags.contains(.option)
-            && event.modifierFlags.intersection([.command, .control]).isEmpty
-        if optionPressed && !isOptionHeld {
-            isOptionHeld = true
-            onOptionKeyDown?()
-        } else if !optionPressed && isOptionHeld {
-            isOptionHeld = false
-            onOptionKeyUp?()
+
+    private func handle(_ event: NSEvent) -> Bool {
+        switch event.type {
+        case .flagsChanged: handleFlags(event)
+        case .keyDown: return handleKeyDown(event)
+        case .scrollWheel: onScroll?()
+        case .leftMouseDown: onClick?()
+        default: break
+        }
+        return false
+    }
+
+    func handleFlags(_ event: NSEvent) {
+        let flags = event.modifierFlags
+        guard flags.contains(.option) else { finishOption(next: .idle); return }
+        guard flags.intersection([.command, .control, .shift, .function]).isEmpty else {
+            finishOption(next: .chord)
+            return
+        }
+        // Releasing Command first in ⌘⌥T must not start reading the new selection.
+        guard option == .idle else { return }
+        option = .pending
+        pending = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
+            guard let self, !Task.isCancelled, self.option == .pending else { return }
+            self.pending = nil
+            self.option = .speaking
+            self.onOptionKeyDown?()
         }
     }
-    
-    @discardableResult
-    private func handleKeyDown(_ event: NSEvent) -> Bool {
-        let modifiers = event.modifierFlags.intersection([.command, .option, .shift, .control])
+
+    func handleKeyDown(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .option, .shift, .control, .function])
+        if modifiers.contains(.option) { finishOption(next: .chord) }
         guard modifiers == [.command, .option], event.keyCode == 17 else { return false }
         if !event.isARepeat { onToggle?() }
         return true
     }
-    
-    func stopListening() {
-        if let m = globalFlagsMonitor { NSEvent.removeMonitor(m); globalFlagsMonitor = nil }
-        if let m = localFlagsMonitor { NSEvent.removeMonitor(m); localFlagsMonitor = nil }
-        if let m = globalKeyMonitor { NSEvent.removeMonitor(m); globalKeyMonitor = nil }
-        if let m = localKeyMonitor { NSEvent.removeMonitor(m); localKeyMonitor = nil }
-        isOptionHeld = false
+
+    private func finishOption(next: OptionState) {
+        pending?.cancel()
+        pending = nil
+        let wasSpeaking = option == .speaking
+        option = next
+        if wasSpeaking { onOptionKeyUp?() }
     }
-    
+
+    func cancelPronunciation() {
+        if option != .idle { finishOption(next: .chord) }
+    }
+
+    func stopListening() {
+        if let globalMonitor { NSEvent.removeMonitor(globalMonitor); self.globalMonitor = nil }
+        if let localMonitor { NSEvent.removeMonitor(localMonitor); self.localMonitor = nil }
+        finishOption(next: .idle)
+    }
+
     deinit { stopListening() }
 }

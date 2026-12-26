@@ -44,10 +44,10 @@ HoverTranslate requests missing permissions the first time translation is enable
 2. When translation is running, the first menu item reads **暫停翻譯**. Choose **繼續翻譯** to resume after a pause, or **啟用翻譯** after disabling it in Settings.
 3. **Translating Single Words**: Rest the pointer on a word. Its popup lets clicks pass through to the app underneath.
 4. **Translating Sentences**: Highlight a passage. The panel shows a short preview of the source and the full translation. Scroll inside the panel to read a long result. A new result starts at the top.
-5. **Speech/Pronunciation**: Hold `Option (⌥)` while hovering over or selecting text to hear it spoken aloud.
+5. **Speech/Pronunciation**: Hold `Option (⌥)` by itself to hear the current word or selected text. Releasing the key, starting a shortcut or pausing stops speech.
 6. **Pause and resume**: Press `Command + Option + T` (`⌘⌥T`) to pause or resume. A pause lasts until you resume or quit the app. To stay disabled on future launches, turn off **啟用** under **設定 → 一般**. Using the shortcut when disabled turns that switch back on.
 
-Under **設定 → 進階**, adjust the OCR area in screen points (default 400 × 120) and the check interval (default 0.2 seconds). Changes apply to the running translator and persist across launches. Shorter intervals check selections more often. An unchanged pointer does not trigger continuous OCR.
+Under **設定 → 進階**, adjust the OCR area in screen points (default 400 × 120) and the check interval (default 0.2 seconds). Changes apply to the running translator and persist across launches. Shorter intervals check selections more often. An unchanged pointer does not trigger continuous OCR. After a scroll, click, display or app change, HoverTranslate checks the new content even if the pointer stayed in place.
 
 ## Translation and privacy
 
