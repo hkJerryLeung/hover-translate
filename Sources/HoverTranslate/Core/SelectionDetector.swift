@@ -6,10 +6,13 @@ enum Selection: Equatable {
     case empty
     case text(String)
     case protected
+    case tooLong
 
     init(_ raw: String?) {
-        guard let text = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
-              text.count >= 2 else { self = .empty; return }
+        guard let raw else { self = .empty; return }
+        guard raw.utf8.count <= TranslationRequests.selectionByteLimit else { self = .tooLong; return }
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.count >= 2 else { self = .empty; return }
         self = .text(text)
     }
 }

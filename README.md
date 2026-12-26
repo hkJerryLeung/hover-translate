@@ -55,7 +55,9 @@ Vision recognizes words locally. Screenshots stay on the Mac. While translation 
 
 HoverTranslate skips translation while macOS reports secure input, or when Accessibility identifies a secure text field in focus or under the pointer during a hover check. Some apps do not expose these indicators. Without Accessibility access, hover translation can still run but cannot check the field's role. Pause before opening sensitive material.
 
-Pausing cancels pending requests, hides the overlay and clears the in-memory translation cache and capture filter. It cannot recall requests that have already reached Google.
+The app uses an ephemeral HTTPS session, refuses redirects and holds at most 300 translations with a combined text payload of 1 MiB in memory. Pausing cancels pending requests, hides the overlay and clears the translation cache and capture filter. It cannot recall requests that have already reached Google.
+
+Long selections are split into sequential requests at paragraph, sentence, word or character boundaries. Context can change across a split. Selections over 24 KiB of UTF-8 text are declined locally to avoid submitting whole documents accidentally. Select a smaller passage to continue. The app also declines a single combined character too large to encode in one request. A failed request or malformed fragment discards the partial result.
 
 ## Testing
 

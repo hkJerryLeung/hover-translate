@@ -72,6 +72,7 @@ final class TranslationCoordinator: ObservableObject {
     private var forcePending = false
     private var translationTask: Task<Void, Never>?
     private var reading: Reading?
+    private var showingSizeWarning = false
     private var lastCaptureLocation: CGPoint?
 
     private let minMouseMovement: CGFloat = 15
@@ -175,7 +176,8 @@ final class TranslationCoordinator: ObservableObject {
         translationTask?.cancel()
         translationTask = nil
         lastCaptureLocation = nil
-        if reading != nil { onHideOverlay?() }
+        if reading != nil || showingSizeWarning { onHideOverlay?() }
+        showingSizeWarning = false
         reading = nil
     }
 
@@ -214,7 +216,19 @@ final class TranslationCoordinator: ObservableObject {
     private func handleSelection() async -> Bool {
         let selection = await input.selection()
         guard inputReady() else { return true }
+        if showingSizeWarning && selection != .tooLong { clearReading() }
         switch selection {
+        case .tooLong:
+            endPronunciation()
+            if !showingSizeWarning {
+                clearReading()
+                showingSizeWarning = true
+                onShowOverlay?(input.mouseLocation(), TranslationResult(
+                    originalText: "未送出文字", translatedText: TranslationError.selectionTooLong.localizedDescription,
+                    isLoading: false
+                ))
+            }
+            return true
         case .protected:
             endPronunciation()
             clearReading()

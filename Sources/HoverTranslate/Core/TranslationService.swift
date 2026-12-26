@@ -1,12 +1,20 @@
 import Foundation
 
+/// A translation URL contains the selected text. Never follow a redirect.
+final class TranslationRequestPolicy: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
 /// Keep selected text and translations in memory only.
 @MainActor
 final class TranslationService: ObservableObject {
     typealias Loader = (URLRequest) async throws -> (Data, URLResponse)
     private let load: Loader
-    private var cache = [String: String]()
-    private let maxCacheSize = 300
+    private var cache = TranslationCache()
     private var cacheGeneration = 0
 
     @Published private(set) var targetLanguageCode = "zh-TW"
@@ -18,56 +26,68 @@ final class TranslationService: ObservableObject {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.urlCache = nil
             configuration.httpCookieStorage = nil
+            configuration.urlCredentialStorage = nil
             let session = URLSession(configuration: configuration)
-            self.load = { try await session.data(for: $0) }
+            let policy = TranslationRequestPolicy()
+            self.load = { try await session.data(for: $0, delegate: policy) }
         }
     }
 
     func translate(_ text: String) async throws -> String {
+        try Task.checkCancellation()
+        guard text.utf8.count <= TranslationRequests.selectionByteLimit else {
+            throw TranslationError.selectionTooLong
+        }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count >= 2 else { return text }
-        try Task.checkCancellation()
-        if let cached = cache[trimmed] { return cached }
+        if let cached = cache.lookup(trimmed) { return cached }
 
         let generation = cacheGeneration
-        var components = URLComponents()
-        components.scheme = "https"
-        components.host = "translate.googleapis.com"
-        components.path = "/translate_a/single"
-        components.queryItems = [
-            URLQueryItem(name: "client", value: "gtx"),
-            URLQueryItem(name: "sl", value: "auto"),
-            URLQueryItem(name: "tl", value: targetLanguageCode),
-            URLQueryItem(name: "dt", value: "t"),
-            URLQueryItem(name: "q", value: trimmed)
-        ]
-        // Form decoders read a literal plus as a space, even in "C++".
-        components.percentEncodedQuery = components.percentEncodedQuery?
-            .replacingOccurrences(of: "+", with: "%2B")
-        guard let url = components.url else { throw TranslationError.invalidURL }
+        let plan = try TranslationRequests(trimmed, target: targetLanguageCode)
+        var result = ""
+        for part in plan.parts {
+            try checkCurrent(generation)
+            let data: Data
+            let response: URLResponse
+            do {
+                (data, response) = try await load(part.request)
+            } catch {
+                try checkCurrent(generation)
+                throw TranslationError.network
+            }
+            try checkCurrent(generation)
+            guard let http = response as? HTTPURLResponse, http.url == part.request.url else {
+                throw TranslationError.httpError
+            }
+            if http.statusCode == 429 { throw TranslationError.busy }
+            guard http.statusCode == 200 else { throw TranslationError.httpError }
+            result += try Self.decode(data)
+            result += part.separator
+        }
+        try checkCurrent(generation)
+        cache.store(result, for: trimmed)
+        return result
+    }
 
-        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
-        let (data, response) = try await load(request)
+    private func checkCurrent(_ generation: Int) throws {
         try Task.checkCancellation()
         guard generation == cacheGeneration else { throw CancellationError() }
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-            throw TranslationError.httpError
-        }
+    }
 
-        // Google returns nested arrays of [translated fragment, original, ...].
+    // A malformed sentence must not turn into a silently truncated translation.
+    private static func decode(_ data: Data) throws -> String {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [Any],
-              let sentences = json.first as? [Any] else {
+              let sentences = json.first as? [[Any]], !sentences.isEmpty else {
             throw TranslationError.parseError
         }
-        let result = sentences.compactMap { ($0 as? [Any])?.first as? String }.joined()
-        guard !result.isEmpty else { throw TranslationError.parseError }
-
-        if cache.count >= maxCacheSize {
-            for key in Array(cache.keys.prefix(maxCacheSize / 2)) {
-                cache.removeValue(forKey: key)
+        var result = ""
+        for sentence in sentences {
+            guard let fragment = sentence.first as? String, !fragment.isEmpty else {
+                throw TranslationError.parseError
             }
+            result += fragment
         }
-        cache[trimmed] = result
+        guard !result.allSatisfy(\.isWhitespace) else { throw TranslationError.parseError }
         return result
     }
 
@@ -85,20 +105,21 @@ final class TranslationService: ObservableObject {
 
     func clearCache() {
         cacheGeneration += 1
-        cache.removeAll()
+        cache = TranslationCache()
     }
 }
 
 enum TranslationError: Error, LocalizedError {
-    case invalidURL
-    case httpError
-    case parseError
+    case invalidURL, httpError, parseError, network, busy, selectionTooLong
 
     var errorDescription: String? {
         switch self {
-        case .invalidURL: return "Invalid URL"
-        case .httpError: return "HTTP request failed"
-        case .parseError: return "Failed to parse response"
+        case .invalidURL: return "無法建立翻譯要求。"
+        case .httpError: return "翻譯服務暫時無法使用，請稍後再試。"
+        case .parseError: return "翻譯結果不完整，請重新選取文字。"
+        case .network: return "無法連線至翻譯服務，請檢查網絡連線。"
+        case .busy: return "翻譯要求過多，請稍後再試。"
+        case .selectionTooLong: return "選取的文字過長，請分段選取。"
         }
     }
 }

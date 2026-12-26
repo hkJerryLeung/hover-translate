@@ -612,4 +612,34 @@ final class TranslationCoordinatorTests: XCTestCase {
         await Task.yield()
         XCTAssertEqual(captures, 3)
     }
+
+    func testOversizedSelectionIsNotSentSpokenOrHeldInTheOverlay() async throws {
+        var reads = 0
+        var hides = 0
+        var shown: [String] = []
+        var selection = Selection(String(repeating: "sample", count: 5000))
+        XCTAssertEqual(selection, .tooLong)
+        let input = CaptureInput(
+            selection: { reads += 1; return selection },
+            wordAt: { _, _ in XCTFail("Unexpected OCR"); return nil },
+            mouseLocation: { .zero }
+        )
+        let service = TranslationService { _ in XCTFail("Unexpected upload"); throw CancellationError() }
+        let coordinator = TranslationCoordinator(
+            defaults: try makeDefaults(), service: service, input: input,
+            pronunciation: Pronunciation(speak: { _ in XCTFail("Unexpected speech") }, stop: {})
+        )
+        coordinator.onShowOverlay = { _, result in shown.append(result.originalText) }
+        coordinator.onHideOverlay = { hides += 1 }
+        coordinator.capturePreferences.interval = 1
+        coordinator.activate()
+        defer { coordinator.deactivate() }
+        await waitUntil { reads == 1 }
+        coordinator.beginPronunciation()
+        await waitUntil { reads == 2 }
+        XCTAssertEqual(shown, ["未送出文字"])
+        selection = .protected
+        coordinator.requestCapture()
+        await waitUntil { hides == 1 }
+    }
 }
